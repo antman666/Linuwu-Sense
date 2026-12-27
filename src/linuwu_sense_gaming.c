@@ -344,24 +344,23 @@ enum acer_predator_v4_thermal_profile {
 	ACER_PREDATOR_V4_THERMAL_PROFILE_ECO = 0x06,
 };
 
-static int
-linuwu_sense_gaming_profile_to_acer(enum platform_profile_option profile,
-				    u8 *acer_profile)
+static int linuwu_sense_gaming_profile_to_acer(
+	enum linuwu_sense_thermal_profile profile, u8 *acer_profile)
 {
 	switch (profile) {
-	case PLATFORM_PROFILE_LOW_POWER:
+	case LINUWU_SENSE_THERMAL_PROFILE_LOW_POWER:
 		*acer_profile = ACER_PREDATOR_V4_THERMAL_PROFILE_ECO;
 		break;
-	case PLATFORM_PROFILE_QUIET:
+	case LINUWU_SENSE_THERMAL_PROFILE_QUIET:
 		*acer_profile = ACER_PREDATOR_V4_THERMAL_PROFILE_QUIET;
 		break;
-	case PLATFORM_PROFILE_BALANCED:
+	case LINUWU_SENSE_THERMAL_PROFILE_BALANCED:
 		*acer_profile = ACER_PREDATOR_V4_THERMAL_PROFILE_BALANCED;
 		break;
-	case PLATFORM_PROFILE_BALANCED_PERFORMANCE:
+	case LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE:
 		*acer_profile = ACER_PREDATOR_V4_THERMAL_PROFILE_PERFORMANCE;
 		break;
-	case PLATFORM_PROFILE_PERFORMANCE:
+	case LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE:
 		*acer_profile = ACER_PREDATOR_V4_THERMAL_PROFILE_TURBO;
 		break;
 	default:
@@ -371,25 +370,24 @@ linuwu_sense_gaming_profile_to_acer(enum platform_profile_option profile,
 	return 0;
 }
 
-static int
-linuwu_sense_gaming_profile_from_acer(u8 acer_profile,
-				      enum platform_profile_option *profile)
+static int linuwu_sense_gaming_profile_from_acer(
+	u8 acer_profile, enum linuwu_sense_thermal_profile *profile)
 {
 	switch (acer_profile) {
 	case ACER_PREDATOR_V4_THERMAL_PROFILE_TURBO:
-		*profile = PLATFORM_PROFILE_PERFORMANCE;
+		*profile = LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE;
 		break;
 	case ACER_PREDATOR_V4_THERMAL_PROFILE_PERFORMANCE:
-		*profile = PLATFORM_PROFILE_BALANCED_PERFORMANCE;
+		*profile = LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE;
 		break;
 	case ACER_PREDATOR_V4_THERMAL_PROFILE_BALANCED:
-		*profile = PLATFORM_PROFILE_BALANCED;
+		*profile = LINUWU_SENSE_THERMAL_PROFILE_BALANCED;
 		break;
 	case ACER_PREDATOR_V4_THERMAL_PROFILE_QUIET:
-		*profile = PLATFORM_PROFILE_QUIET;
+		*profile = LINUWU_SENSE_THERMAL_PROFILE_QUIET;
 		break;
 	case ACER_PREDATOR_V4_THERMAL_PROFILE_ECO:
-		*profile = PLATFORM_PROFILE_LOW_POWER;
+		*profile = LINUWU_SENSE_THERMAL_PROFILE_LOW_POWER;
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -399,7 +397,7 @@ linuwu_sense_gaming_profile_from_acer(u8 acer_profile,
 }
 
 int linuwu_sense_gaming_get_thermal_profile(
-	struct acer_wmi *acer, enum platform_profile_option *profile)
+	struct acer_wmi *acer, enum linuwu_sense_thermal_profile *profile)
 {
 	u8 acer_profile;
 	int err;
@@ -413,7 +411,7 @@ int linuwu_sense_gaming_get_thermal_profile(
 }
 
 int linuwu_sense_gaming_set_thermal_profile(
-	struct acer_wmi *acer, enum platform_profile_option profile)
+	struct acer_wmi *acer, enum linuwu_sense_thermal_profile profile)
 {
 	u8 acer_profile;
 	int err;
@@ -439,15 +437,15 @@ int linuwu_sense_gaming_get_supported_thermal_profiles(struct acer_wmi *acer,
 		return err;
 
 	if (supported & BIT(ACER_PREDATOR_V4_THERMAL_PROFILE_ECO))
-		set_bit(PLATFORM_PROFILE_LOW_POWER, choices);
+		set_bit(LINUWU_SENSE_THERMAL_PROFILE_LOW_POWER, choices);
 	if (supported & BIT(ACER_PREDATOR_V4_THERMAL_PROFILE_QUIET))
-		set_bit(PLATFORM_PROFILE_QUIET, choices);
+		set_bit(LINUWU_SENSE_THERMAL_PROFILE_QUIET, choices);
 	if (supported & BIT(ACER_PREDATOR_V4_THERMAL_PROFILE_BALANCED))
-		set_bit(PLATFORM_PROFILE_BALANCED, choices);
+		set_bit(LINUWU_SENSE_THERMAL_PROFILE_BALANCED, choices);
 	if (supported & BIT(ACER_PREDATOR_V4_THERMAL_PROFILE_PERFORMANCE))
-		set_bit(PLATFORM_PROFILE_BALANCED_PERFORMANCE, choices);
+		set_bit(LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE, choices);
 	if (supported & BIT(ACER_PREDATOR_V4_THERMAL_PROFILE_TURBO))
-		set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+		set_bit(LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE, choices);
 
 	return 0;
 }

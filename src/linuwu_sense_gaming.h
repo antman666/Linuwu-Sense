@@ -5,10 +5,19 @@
 #ifndef _LINUWU_SENSE_GAMING_H_
 #define _LINUWU_SENSE_GAMING_H_
 
-#include <linux/platform_profile.h>
 #include <linux/types.h>
 
 struct acer_wmi;
+
+/* Firmware-neutral thermal profile identifiers shared by Acer frontends. */
+enum linuwu_sense_thermal_profile {
+	LINUWU_SENSE_THERMAL_PROFILE_LOW_POWER,
+	LINUWU_SENSE_THERMAL_PROFILE_QUIET,
+	LINUWU_SENSE_THERMAL_PROFILE_BALANCED,
+	LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE,
+	LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE,
+	LINUWU_SENSE_THERMAL_PROFILE_COUNT,
+};
 
 /*
  * Sensors of the Predator Gaming "get system info" command. The values are
@@ -44,14 +53,14 @@ int linuwu_sense_gaming_enable_launch_manager(struct acer_wmi *acer);
 int linuwu_sense_gaming_enable_rf_button(struct acer_wmi *acer);
 
 /*
- * Predator thermal profile. The frontend uses the Linux platform_profile
- * choices, the mapping onto the firmware profile IDs happens inside the
- * backend.
+ * Predator thermal profile. The backend exposes driver-internal profile
+ * identifiers and translates them to/from Acer firmware IDs. Linux subsystem
+ * enums must remain in the corresponding frontend.
  */
 int linuwu_sense_gaming_get_thermal_profile(
-	struct acer_wmi *acer, enum platform_profile_option *profile);
+	struct acer_wmi *acer, enum linuwu_sense_thermal_profile *profile);
 int linuwu_sense_gaming_set_thermal_profile(
-	struct acer_wmi *acer, enum platform_profile_option profile);
+	struct acer_wmi *acer, enum linuwu_sense_thermal_profile profile);
 int linuwu_sense_gaming_get_supported_thermal_profiles(struct acer_wmi *acer,
 						       unsigned long *choices);
 

@@ -8,6 +8,7 @@
  *  is derived from.
  */
 
+#include <linux/bitops.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
 #include <linux/platform_profile.h>
@@ -86,16 +87,40 @@ acer_next_thermal_profile(bool on_ac,
 	}
 }
 
-static enum platform_profile_option
+static enum linuwu_sense_thermal_profile
 acer_platform_profile_to_thermal_profile(enum platform_profile_option profile)
 {
 	switch (profile) {
 	case PLATFORM_PROFILE_LOW_POWER:
+		return LINUWU_SENSE_THERMAL_PROFILE_LOW_POWER;
 	case PLATFORM_PROFILE_QUIET:
+		return LINUWU_SENSE_THERMAL_PROFILE_QUIET;
 	case PLATFORM_PROFILE_BALANCED:
+		return LINUWU_SENSE_THERMAL_PROFILE_BALANCED;
 	case PLATFORM_PROFILE_BALANCED_PERFORMANCE:
+		return LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE;
 	case PLATFORM_PROFILE_PERFORMANCE:
-		return profile;
+		return LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE;
+	default:
+		return LINUWU_SENSE_THERMAL_PROFILE_BALANCED;
+	}
+}
+
+static enum platform_profile_option
+acer_thermal_profile_to_platform_profile(
+	enum linuwu_sense_thermal_profile profile)
+{
+	switch (profile) {
+	case LINUWU_SENSE_THERMAL_PROFILE_LOW_POWER:
+		return PLATFORM_PROFILE_LOW_POWER;
+	case LINUWU_SENSE_THERMAL_PROFILE_QUIET:
+		return PLATFORM_PROFILE_QUIET;
+	case LINUWU_SENSE_THERMAL_PROFILE_BALANCED:
+		return PLATFORM_PROFILE_BALANCED;
+	case LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE:
+		return PLATFORM_PROFILE_BALANCED_PERFORMANCE;
+	case LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE:
+		return PLATFORM_PROFILE_PERFORMANCE;
 	default:
 		return PLATFORM_PROFILE_BALANCED;
 	}
@@ -142,7 +167,8 @@ acer_apply_thermal_profile_locked(struct acer_wmi *acer,
 	struct linuwu_sense_profile *state = acer->profile;
 	int err;
 
-	err = linuwu_sense_gaming_set_thermal_profile(acer, profile);
+	err = linuwu_sense_gaming_set_thermal_profile(
+		acer, acer_platform_profile_to_thermal_profile(profile));
 	if (err)
 		return err;
 
@@ -158,13 +184,17 @@ acer_predator_v4_platform_profile_get(struct device *dev,
 {
 	struct acer_wmi *acer = dev_get_drvdata(dev);
 	struct linuwu_sense_profile *state = acer->profile;
+	enum linuwu_sense_thermal_profile firmware_profile;
 	enum platform_profile_option tp;
 	int err;
 
 	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_thermal_profile(acer, &tp);
-	if (!err)
+	err = linuwu_sense_gaming_get_thermal_profile(acer,
+						       &firmware_profile);
+	if (!err) {
+		tp = acer_thermal_profile_to_platform_profile(firmware_profile);
 		state->thermal_profile = tp;
+	}
 	mutex_unlock(&acer->lock);
 
 	if (err)
@@ -188,8 +218,7 @@ acer_predator_v4_platform_profile_set(struct device *dev,
 	mutex_lock(&acer->lock);
 
 	if (!acer->quirks->predator_v4) {
-		tp = acer_platform_profile_to_thermal_profile(profile);
-		err = acer_apply_thermal_profile_locked(acer, tp);
+		err = acer_apply_thermal_profile_locked(acer, profile);
 		goto out;
 	}
 
@@ -216,13 +245,29 @@ static int acer_predator_v4_platform_profile_probe(void *drvdata,
 						   unsigned long *choices)
 {
 	struct acer_wmi *acer = drvdata;
+	unsigned long supported = 0;
 	int err;
 
 	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_supported_thermal_profiles(acer, choices);
+	err = linuwu_sense_gaming_get_supported_thermal_profiles(acer,
+						       &supported);
 	mutex_unlock(&acer->lock);
+	if (err)
+		return err;
 
-	return err;
+	if (test_bit(LINUWU_SENSE_THERMAL_PROFILE_LOW_POWER, &supported))
+		set_bit(PLATFORM_PROFILE_LOW_POWER, choices);
+	if (test_bit(LINUWU_SENSE_THERMAL_PROFILE_QUIET, &supported))
+		set_bit(PLATFORM_PROFILE_QUIET, choices);
+	if (test_bit(LINUWU_SENSE_THERMAL_PROFILE_BALANCED, &supported))
+		set_bit(PLATFORM_PROFILE_BALANCED, choices);
+	if (test_bit(LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE,
+		     &supported))
+		set_bit(PLATFORM_PROFILE_BALANCED_PERFORMANCE, choices);
+	if (test_bit(LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE, &supported))
+		set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+
+	return 0;
 }
 
 static int acer_thermal_profile_init(struct acer_wmi *acer)
