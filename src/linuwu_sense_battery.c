@@ -11,7 +11,6 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#include <linux/byteorder/generic.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -66,7 +65,8 @@ int linuwu_sense_battery_get_usb_charging(struct wmi_device *wdev, int *percent)
 
 	err = linuwu_sense_apge_get_function(wdev, 0x4, &result);
 	if (err) {
-		linuwu_sense_pr_dbg("Error getting usb charging status: %d\n", err);
+		linuwu_sense_pr_dbg("Error getting usb charging status: %d\n",
+				    err);
 		return err;
 	}
 
@@ -137,8 +137,9 @@ int linuwu_sense_battery_get_mode(struct wmi_device *wdev,
 		wdev, 0, ACER_WMID_GET_BATTERY_HEALTH_CONTROL_STATUS_METHODID,
 		&input, &output, sizeof(ret));
 	if (err) {
-		linuwu_sense_pr_dbg("Unexpected output getting battery health status: %d\n",
-		       err);
+		linuwu_sense_pr_dbg(
+			"Unexpected output getting battery health status: %d\n",
+			err);
 		goto out;
 	}
 
