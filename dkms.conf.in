@@ -1,0 +1,12 @@
+# DKMS configuration template for Linuwu-Sense.
+# The distribution package must substitute @PACKAGE_VERSION@ before installing
+# this file as /usr/src/linuwu-sense-<version>/dkms.conf.
+
+PACKAGE_NAME="linuwu-sense"
+PACKAGE_VERSION="@PACKAGE_VERSION@"
+
+BUILT_MODULE_NAME[0]="linuwu_sense"
+# Generic fallback. DKMS applies distribution-specific overrides where defined.
+DEST_MODULE_LOCATION[0]="/kernel/drivers/platform/x86/"
+
+AUTOINSTALL="yes"

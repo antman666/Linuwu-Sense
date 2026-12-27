@@ -4,40 +4,61 @@ The code base is still in its early stages, as I’ve just started working on de
 Inspired by [acer-predator-turbo](https://github.com/JafarAkhondali/acer-predator-turbo-and-rgb-keyboard-linux-module), which has a similar goal, this project was born out of my own challenges. I faced issues detecting the Turbo key and ended up using [acer_wmi](https://github.com/torvalds/linux/blob/master/drivers/platform/x86/acer-wmi.c), but it lacked key features like RGB , custom fan support, battery limiter, and more. As a result, I decided to implement these missing features in my own project. This driver is not a generic Acer driver and not an acer_wmi fork: it only binds to the Acer Predator/Nitro models listed below and refuses to load on any other machine.
 
 ## 🚀 Installation
-To begin, identify your current kernel version:
-```bash
-uname -r
-```
 
-Install the appropriate Linux headers based on your kernel version. This module has been tested with kernel version (6.12,6.13 ([previous code base](https://github.com/0x7375646F/Linuwu-Sense/tree/v6.13)),6.14) zen. 
-For Arch Linux:
-```bash
-sudo pacman -S linux-headers
-```
-Next, clone the repository and build the module:
+### Preferred: install through your distribution package manager
+
+Use the `linuwu-sense-dkms` package provided for your distribution whenever
+available. A DKMS package should install the module sources and a rendered
+`dkms.conf` into `/usr/src/linuwu-sense-<version>` and depend on `dkms`.
+The distribution's DKMS integration then registers, builds, installs, upgrades,
+and removes the module. Do not call `make install` or `make uninstall` for a
+package-manager-owned installation.
+
+Install the kernel development files that match every kernel you want DKMS to
+build for. The package itself should not depend on a particular distribution's
+kernel-header package: kernels and their header packages are selected by the
+system administrator and the distribution package manager.
+
+On Arch Linux, the `dkms` package provides the pacman hooks for DKMS module
+installation, kernel upgrades, and removal. The Linuwu-Sense DKMS package only
+needs to place its source tree and `dkms.conf` under `/usr/src`; it must not
+install a second project-specific DKMS hook or call DKMS from a pacman `.install`
+script.
+
+### Manual source-checkout fallback
+
+This path is for users building directly from a source checkout, not for
+package-manager-owned installations. Install DKMS and the development files
+for the target kernel first, then run:
+
 ```bash
 git clone https://github.com/0x7375646F/Linuwu-Sense.git
 cd Linuwu-Sense
 make
-```
-If your kernel was built with clang, select the matching toolchain (`make LLVM=1`). Install the module with the kernel's standard external module target and load it:
-```bash
-sudo make modules_install
+sudo make install
 sudo modprobe linuwu_sense
 ```
-The module advertises the WMI GUIDs it supports through `MODULE_DEVICE_TABLE(wmi)`, so udev also loads it from the WMI device modalias on the next boot. No `/etc/modules-load.d` entry is needed. DKMS builds and installs the module with the same kbuild interface (a `dkms.conf` is not shipped in this repository).
+
+`make` builds against the running kernel by default. Set `KDIR` to use another
+prepared kernel build directory. For a local, non-DKMS build against a Clang
+kernel, pass `LLVM=1`; current DKMS versions detect Clang-built kernels and add
+the appropriate LLVM setting automatically.
+
+To remove a manual source-checkout installation:
+
+```bash
+sudo make uninstall
+```
+
+For a package-manager installation, remove `linuwu-sense-dkms` with the same
+package manager that installed it. Do not manually delete files under
+`/usr/src` or `/lib/modules`; DKMS and the package manager own those files.
+
+For Secure Boot signing and key enrollment, see [`docs/secure-boot.md`](docs/secure-boot.md).
 
 ### Driver ownership and module loading
 
 Linuwu-Sense binds the Acer WMI devices it needs through the Linux WMI bus and the driver core. The kernel decides device ownership: a WMI device is bound to at most one driver, and this driver never unloads, blacklists or replaces another driver. The upstream `acer_wmi` module uses the legacy ACPI-WMI interface and does not register a WMI device driver, so it does not take the WMI devices away from Linuwu-Sense. It still talks to the same firmware through its own interface, so running both drivers at the same time is not supported. If `acer_wmi` is active on your system and you do not want that, change your own module configuration; this project does not modify your system's module policy.
-
-To uninstall:
-```bash
-sudo rmmod linuwu_sense
-sudo rm -f /lib/modules/$(uname -r)/updates/linuwu_sense.ko*
-sudo depmod -a
-```
-(The installed module may be compressed, for example `linuwu_sense.ko.zst`. When DKMS or another module manager owns the installation, remove the module with that manager instead.)
 
 The sysfs controls are owned by root and writable by root only by default. If you want to give a group write access (for example for a GUI frontend), configure that yourself with a systemd-tmpfiles or udev rule for the paths below.
 
@@ -413,9 +434,9 @@ The module does not read or write any file, and it does not save runtime
 keyboard state. To restore a static zone colour layout at boot, put the values
 in `options=` in `/etc/modprobe.d/linuwu-sense.conf`; the driver applies them
 when the module loads. Runtime changes made through the LED class interface are
-not written back automatically. The `linuwu_sense.service` unit is therefore
-not required for persistence; it only unloads the module at shutdown if you
-choose to install it.
+not written back automatically. The optional systemd unit in
+`contrib/systemd/linuwu_sense-unload.service` is not required for persistence;
+it only attempts to unload the module at shutdown if you choose to install it.
 
 ## GUI (third-party)
 The following projects are separate third-party frontends that talk to this module:
