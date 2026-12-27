@@ -67,22 +67,6 @@ struct get_four_zoned_kb_output {
 	u8 gmOutput[15];
 } __packed;
 
-struct per_zone_color {
-	u64 zone1, zone2, zone3, zone4;
-} __packed;
-
-struct kb_state {
-	u8 per_zone;
-	u8 mode;
-	u8 speed;
-	u8 brightness;
-	u8 direction;
-	u8 red;
-	u8 green;
-	u8 blue;
-	struct per_zone_color zones;
-} __packed;
-
 /*
  * Driver state private to the keyboard backlight.
  *
@@ -101,7 +85,11 @@ struct linuwu_sense_keyboard_led {
 
 struct linuwu_sense_keyboard {
 	struct acer_wmi *acer;
-	struct kb_state state;
+	/* Last known global effect state returned by or written to the firmware. */
+	struct linuwu_sense_keyboard_backlight backlight;
+	bool backlight_valid;
+	/* Last known full-intensity RGB value for each physical keyboard zone. */
+	u64 zone_colors[LINUWU_SENSE_KEYBOARD_ZONE_COUNT];
 	struct linuwu_sense_keyboard_led leds[LINUWU_SENSE_KEYBOARD_ZONE_COUNT];
 };
 
@@ -299,9 +287,7 @@ static int acer_kb_led_brightness_set(struct led_classdev *led_cdev,
 		led_cdev, struct linuwu_sense_keyboard_led, mc.led_cdev);
 	struct linuwu_sense_keyboard *kb = zone->kb;
 	struct acer_wmi *acer = kb->acer;
-	struct linuwu_sense_keyboard_backlight state = {
-		.brightness = 100,
-	};
+	struct linuwu_sense_keyboard_backlight state;
 	u64 color;
 	int err;
 
@@ -312,7 +298,21 @@ static int acer_kb_led_brightness_set(struct led_classdev *led_cdev,
 		(u64)zone->subled[2].brightness;
 
 	mutex_lock(&acer->lock);
-	err = linuwu_sense_keyboard_set_backlight(acer, &state);
+	/*
+	 * The firmware command writes the complete effect tuple. Preserve the
+	 * current effect and only force the global firmware brightness to 100:
+	 * the per-zone LED brightness is represented by the RGB intensity.
+	 */
+	if (kb->backlight_valid) {
+		state = kb->backlight;
+		state.brightness = 100;
+		err = linuwu_sense_keyboard_set_backlight(acer, &state);
+		if (!err)
+			kb->backlight = state;
+	} else {
+		/* Do not overwrite an unreadable firmware effect tuple. */
+		err = 0;
+	}
 	if (!err)
 		err = linuwu_sense_keyboard_set_zone_color(acer, zone->zone,
 							   color);
@@ -323,20 +323,6 @@ static int acer_kb_led_brightness_set(struct led_classdev *led_cdev,
 				    zone->zone + 1, err);
 
 	return err;
-}
-
-static u64 acer_kb_zone_color(const struct per_zone_color *zones, int zone)
-{
-	switch (zone) {
-	case 0:
-		return zones->zone1;
-	case 1:
-		return zones->zone2;
-	case 2:
-		return zones->zone3;
-	default:
-		return zones->zone4;
-	}
 }
 
 static int acer_kb_zone_led_register(struct acer_wmi *acer, int index)
@@ -357,14 +343,14 @@ static int acer_kb_zone_led_register(struct acer_wmi *acer, int index)
 	if (!zone->mc.led_cdev.name)
 		return -ENOMEM;
 
-	color = acer_kb_zone_color(&kb->state.zones, index);
+	color = kb->zone_colors[index];
 	intensity[0] = (color >> 16) & 0xff;
 	intensity[1] = (color >> 8) & 0xff;
 	intensity[2] = color & 0xff;
 
 	zone->mc.led_cdev.max_brightness = 255;
 	zone->mc.led_cdev.brightness =
-		DIV_ROUND_CLOSEST(kb->state.brightness * 255, 100);
+		DIV_ROUND_CLOSEST(kb->backlight.brightness * 255, 100);
 	zone->mc.led_cdev.brightness_set_blocking = acer_kb_led_brightness_set;
 
 	zone->subled[0].color_index = LED_COLOR_ID_RED;
@@ -535,8 +521,8 @@ static ssize_t four_zoned_rgb_kb_store(struct device *dev,
 		return err;
 	}
 
-	/* Set per_zone to 0 */
-	acer->keyboard->state.per_zone = 0;
+	acer->keyboard->backlight = state;
+	acer->keyboard->backlight_valid = true;
 	mutex_unlock(&acer->lock);
 
 	return count;
@@ -550,9 +536,6 @@ static int four_zone_kb_state_update(struct acer_wmi *acer)
 {
 	struct linuwu_sense_keyboard *kb = acer->keyboard;
 	struct linuwu_sense_keyboard_backlight out;
-	struct kb_state state = kb->state;
-	u64 *zones[] = { &state.zones.zone1, &state.zones.zone2,
-			 &state.zones.zone3, &state.zones.zone4 };
 	bool have_read = false;
 	int first_err = 0;
 	int err;
@@ -561,13 +544,8 @@ static int four_zone_kb_state_update(struct acer_wmi *acer)
 	if (acer->caps.evidence.keyboard_backlight_read) {
 		err = linuwu_sense_keyboard_get_backlight(acer, &out);
 		if (!err) {
-			state.mode = out.mode;
-			state.speed = out.speed;
-			state.brightness = out.brightness;
-			state.direction = out.direction;
-			state.red = out.red;
-			state.green = out.green;
-			state.blue = out.blue;
+			kb->backlight = out;
+			kb->backlight_valid = true;
 			have_read = true;
 		} else {
 			first_err = err;
@@ -578,7 +556,8 @@ static int four_zone_kb_state_update(struct acer_wmi *acer)
 		if (!(acer->caps.evidence.keyboard_zone_read & BIT(i)))
 			continue;
 
-		err = linuwu_sense_keyboard_get_zone_color(acer, i, zones[i]);
+		err = linuwu_sense_keyboard_get_zone_color(
+			acer, i, &kb->zone_colors[i]);
 		if (!err)
 			have_read = true;
 		else if (!first_err)
@@ -587,8 +566,6 @@ static int four_zone_kb_state_update(struct acer_wmi *acer)
 
 	if (!have_read)
 		return first_err ? first_err : -EOPNOTSUPP;
-
-	kb->state = state;
 
 	return 0;
 }
@@ -667,10 +644,6 @@ int linuwu_sense_keyboard_probe(struct acer_wmi *acer,
 static void linuwu_sense_keyboard_apply_options(struct acer_wmi *acer)
 {
 	const struct linuwu_sense_keyboard_options *options;
-	u64 *zones[] = { &acer->keyboard->state.zones.zone1,
-			 &acer->keyboard->state.zones.zone2,
-			 &acer->keyboard->state.zones.zone3,
-			 &acer->keyboard->state.zones.zone4 };
 	bool any = false;
 	int err;
 	int i;
@@ -694,10 +667,8 @@ static void linuwu_sense_keyboard_apply_options(struct acer_wmi *acer)
 							   options->rgb[i]);
 		if (err)
 			break;
-		*zones[i] = options->rgb[i];
+		acer->keyboard->zone_colors[i] = options->rgb[i];
 	}
-	if (!err)
-		acer->keyboard->state.per_zone = 1;
 	mutex_unlock(&acer->lock);
 
 	if (err)
@@ -708,22 +679,25 @@ static void linuwu_sense_keyboard_apply_options(struct acer_wmi *acer)
 int linuwu_sense_keyboard_init(struct acer_wmi *acer)
 {
 	struct linuwu_sense_keyboard *kb;
+	void *group_id = &acer->keyboard;
 	int err;
 
 	if (!(acer->caps.effective & LS_FEAT_KEYBOARD_4ZONE))
 		return 0;
 
-	kb = devm_kzalloc(acer->dev, sizeof(*kb), GFP_KERNEL);
-	if (!kb)
+	/* All resources published by this frontend must roll back together. */
+	if (!devres_open_group(acer->dev, group_id, GFP_KERNEL))
 		return -ENOMEM;
 
-	kb->acer = acer;
-	kb->state.brightness = 100;
-	acer->keyboard = kb;
+	kb = devm_kzalloc(acer->dev, sizeof(*kb), GFP_KERNEL);
+	if (!kb) {
+		err = -ENOMEM;
+		goto err_release_group;
+	}
 
-	err = devm_device_add_group(acer->dev, &four_zoned_kb_attr_group);
-	if (err)
-		return err;
+	kb->acer = acer;
+	kb->backlight.brightness = 100;
+	acer->keyboard = kb;
 
 	mutex_lock(&acer->lock);
 	if (four_zone_kb_state_update(acer))
@@ -734,7 +708,19 @@ int linuwu_sense_keyboard_init(struct acer_wmi *acer)
 
 	err = acer_kb_leds_init(acer);
 	if (err)
-		return err;
+		goto err_clear_state;
 
+	/* Publish the vendor effect attribute only after all four LEDs exist. */
+	err = devm_device_add_group(acer->dev, &four_zoned_kb_attr_group);
+	if (err)
+		goto err_clear_state;
+
+	devres_remove_group(acer->dev, group_id);
 	return 0;
+
+err_clear_state:
+	acer->keyboard = NULL;
+err_release_group:
+	devres_release_group(acer->dev, group_id);
+	return err;
 }
