@@ -30,6 +30,7 @@
 
 #include "linuwu_sense.h"
 #include "linuwu_sense_battery.h"
+#include "linuwu_sense_battery_psy.h"
 #include "linuwu_sense_event.h"
 #include "linuwu_sense_fan.h"
 #include "linuwu_sense_gaming.h"
@@ -1648,7 +1649,7 @@ static int acer_platform_probe(struct platform_device *pdev)
 	}
 
 	if (has_feature(acer, LS_FEAT_BATTERY_HEALTH)) {
-		err = linuwu_sense_battery_init(acer);
+		err = linuwu_sense_battery_psy_init(acer);
 		if (err) {
 			dev_warn(&pdev->dev,
 				 "battery health frontend disabled: %d\n", err);
