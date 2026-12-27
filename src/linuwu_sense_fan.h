@@ -1,19 +1,10 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef LINUWU_SENSE_FAN_H
 #define LINUWU_SENSE_FAN_H
 
 #include <linux/types.h>
 
 struct acer_wmi;
-struct wmi_device;
-
-/* Runtime state owned by the Acer fan-control feature. */
-struct linuwu_sense_fan_state {
-	bool cpu_control;
-	bool gpu_control;
-	bool control_stopped;
-	u8 mode_uncertain;
-};
 
 enum linuwu_sense_fan {
 	LINUWU_SENSE_FAN_CPU,
@@ -26,42 +17,47 @@ enum linuwu_sense_fan_mode {
 	LINUWU_SENSE_FAN_MODE_CUSTOM = 3,
 };
 
-/*
- * Locking: the caller holds acer->lock while it resolves the WMI device and
- * issues the command, so the endpoint cannot be removed in between. These
- * functions neither take nor release any driver lock themselves.
- */
-int linuwu_sense_fan_set_mode(struct wmi_device *wdev, bool cpu_fan,
-			      bool gpu_fan,
-			      enum linuwu_sense_fan_mode fan_mode);
+struct linuwu_sense_fan_probe {
+	u8 readable;
+	u8 pwm_readable;
+};
 
-int linuwu_sense_fan_get_mode(struct wmi_device *wdev,
-			      enum linuwu_sense_fan fan,
-			      enum linuwu_sense_fan_mode *fan_mode);
+int linuwu_sense_fan_init(struct acer_wmi *acer);
+void linuwu_sense_fan_exit(struct acer_wmi *acer);
 
-int linuwu_sense_fan_set_speed(struct wmi_device *wdev,
-			       enum linuwu_sense_fan fan, int percentage);
+/* Called by feature verification before the fan channels are published. */
+int linuwu_sense_fan_probe(struct acer_wmi *acer,
+			   struct linuwu_sense_fan_probe *probe);
+void linuwu_sense_fan_configure(struct acer_wmi *acer, u8 channels);
 
 /*
- * Read the manual duty cycle stored by the firmware. This is not a live PWM
- * reading: automatic and turbo mode keep returning the last manual value, so
- * the caller must only use it in manual mode.
- */
-int linuwu_sense_fan_get_speed(struct wmi_device *wdev,
-			       enum linuwu_sense_fan fan, u8 *percentage);
-
-/*
- * Policy and transaction helpers. The caller holds acer->lock throughout.
- * They resolve the WMI endpoint through the core and retain the per-channel
- * uncertainty state in struct linuwu_sense_fan_state.
+ * Capability queries are lockless; state-changing and WMI APIs lock
+ * internally.
  */
 bool linuwu_sense_fan_control_supported(const struct acer_wmi *acer);
-int linuwu_sense_fan_set_mode_verified_locked(
-	struct acer_wmi *acer, struct wmi_device *wdev,
-	enum linuwu_sense_fan fan, enum linuwu_sense_fan_mode mode,
-	bool *set_verified);
-int linuwu_sense_fan_set_turbo_mode_locked(struct acer_wmi *acer, bool turbo,
-					   u8 *written);
-int linuwu_sense_fan_restore_mode_locked(struct acer_wmi *acer);
+bool linuwu_sense_fan_channel_supported(const struct acer_wmi *acer,
+					enum linuwu_sense_fan fan);
+bool linuwu_sense_fan_rpm_supported(const struct acer_wmi *acer,
+				   enum linuwu_sense_fan fan);
+int linuwu_sense_fan_get_rpm(struct acer_wmi *acer,
+			     enum linuwu_sense_fan fan, long *rpm);
+int linuwu_sense_fan_get_mode(struct acer_wmi *acer,
+			      enum linuwu_sense_fan fan,
+			      enum linuwu_sense_fan_mode *mode);
+int linuwu_sense_fan_set_mode(struct acer_wmi *acer,
+			      enum linuwu_sense_fan fan,
+			      enum linuwu_sense_fan_mode mode);
+int linuwu_sense_fan_get_pwm(struct acer_wmi *acer,
+			     enum linuwu_sense_fan fan, u8 *percentage);
+int linuwu_sense_fan_set_pwm(struct acer_wmi *acer,
+			     enum linuwu_sense_fan fan, int percentage);
+int linuwu_sense_fan_get_turbo(struct acer_wmi *acer, bool *enabled);
+int linuwu_sense_fan_set_turbo(struct acer_wmi *acer, bool enabled);
+
+/* Lifecycle methods lock internally; endpoint removal preserves caller lock. */
+int linuwu_sense_fan_start(struct acer_wmi *acer);
+int linuwu_sense_fan_shutdown(struct acer_wmi *acer);
+int linuwu_sense_fan_endpoint_remove_locked(struct acer_wmi *acer);
+u8 linuwu_sense_fan_mode_uncertain_locked(struct acer_wmi *acer);
 
 #endif /* LINUWU_SENSE_FAN_H */

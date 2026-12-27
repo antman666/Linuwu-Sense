@@ -17,6 +17,7 @@
 #include "linuwu_sense.h"
 #include "linuwu_sense_battery.h"
 #include "linuwu_sense_fan.h"
+#include "linuwu_sense_feature.h"
 #include "linuwu_sense_gaming.h"
 #include "linuwu_sense_sysfs.h"
 
@@ -59,7 +60,7 @@ static ssize_t predator_usb_charging_store(struct device *dev,
 	err = linuwu_sense_battery_set_usb_charging(
 		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE), val);
 	if (!err)
-		linuwu_sense_note_write_locked(acer, LS_FEAT_USB_CHARGING);
+		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_USB_CHARGING);
 	mutex_unlock(&acer->lock);
 	if (err)
 		return err;
@@ -108,7 +109,7 @@ static ssize_t predator_battery_calibration_store(struct device *dev,
 		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_BATTERY),
 		LINUWU_SENSE_BATTERY_MODE_CALIBRATION, val);
 	if (!err)
-		linuwu_sense_note_write_locked(acer,
+		linuwu_sense_feature_note_write_locked(acer,
 					       LS_FEAT_BATTERY_CALIBRATION);
 	mutex_unlock(&acer->lock);
 	if (err)
@@ -122,55 +123,10 @@ static ssize_t predator_turbo_mode_show(struct device *dev,
 					char *buf)
 {
 	struct acer_wmi *acer = dev_get_drvdata(dev);
-	struct wmi_device *wdev;
-	enum linuwu_sense_fan_mode mode;
-	bool enabled = true;
-	bool have_fan = false;
+	bool enabled;
 	int err;
 
-	if (!linuwu_sense_fan_control_supported(acer))
-		return -EOPNOTSUPP;
-
-	mutex_lock(&acer->lock);
-	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
-	if (!wdev) {
-		if (acer->fan.cpu_control)
-			acer->fan.mode_uncertain |= BIT(LINUWU_SENSE_FAN_CPU);
-		if (acer->fan.gpu_control)
-			acer->fan.mode_uncertain |= BIT(LINUWU_SENSE_FAN_GPU);
-		err = -ENODEV;
-		goto out;
-	}
-
-	if (acer->fan.cpu_control) {
-		err = linuwu_sense_fan_get_mode(wdev, LINUWU_SENSE_FAN_CPU,
-						&mode);
-		if (err) {
-			acer->fan.mode_uncertain |= BIT(LINUWU_SENSE_FAN_CPU);
-			goto out;
-		}
-		acer->fan.mode_uncertain &= ~BIT(LINUWU_SENSE_FAN_CPU);
-		have_fan = true;
-		if (mode != LINUWU_SENSE_FAN_MODE_TURBO)
-			enabled = false;
-	}
-
-	if (acer->fan.gpu_control) {
-		err = linuwu_sense_fan_get_mode(wdev, LINUWU_SENSE_FAN_GPU,
-						&mode);
-		if (err) {
-			acer->fan.mode_uncertain |= BIT(LINUWU_SENSE_FAN_GPU);
-			goto out;
-		}
-		acer->fan.mode_uncertain &= ~BIT(LINUWU_SENSE_FAN_GPU);
-		have_fan = true;
-		if (mode != LINUWU_SENSE_FAN_MODE_TURBO)
-			enabled = false;
-	}
-
-	err = have_fan ? 0 : -EIO;
-out:
-	mutex_unlock(&acer->lock);
+	err = linuwu_sense_fan_get_turbo(acer, &enabled);
 	if (err)
 		return err;
 
@@ -182,30 +138,22 @@ static ssize_t predator_turbo_mode_store(struct device *dev,
 					 const char *buf, size_t count)
 {
 	struct acer_wmi *acer = dev_get_drvdata(dev);
-	u8 written = 0;
 	u8 val;
 	int err;
 
 	if (!linuwu_sense_fan_control_supported(acer))
 		return -EOPNOTSUPP;
 
-	if (kstrtou8(buf, 10, &val))
-		return -EINVAL;
-	if (val > 1)
+	if (kstrtou8(buf, 10, &val) || val > 1)
 		return -EINVAL;
 
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_fan_set_turbo_mode_locked(acer, val, &written);
-	if (!err && written) {
-		linuwu_sense_note_write_locked(acer, LS_FEAT_FAN_CONTROL);
-		acer->caps.evidence.fan_write |= written;
-	}
-	mutex_unlock(&acer->lock);
+	err = linuwu_sense_fan_set_turbo(acer, val != 0);
 	if (err)
 		return err;
 
 	return count;
 }
+
 /*
  * LCD OVERRIDE CONTROLS
  */
@@ -242,7 +190,7 @@ static ssize_t predator_lcd_override_store(struct device *dev,
 	mutex_lock(&acer->lock);
 	err = linuwu_sense_gaming_set_lcd_override(acer, val == 1);
 	if (!err)
-		linuwu_sense_note_write_locked(acer, LS_FEAT_LCD_OVERRIDE);
+		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_LCD_OVERRIDE);
 	mutex_unlock(&acer->lock);
 	if (err)
 		return err;
@@ -287,7 +235,7 @@ static ssize_t predator_backlight_timeout_store(struct device *dev,
 	mutex_lock(&acer->lock);
 	err = linuwu_sense_gaming_set_backlight_timeout(acer, val == 1);
 	if (!err)
-		linuwu_sense_note_write_locked(acer, LS_FEAT_BACKLIGHT_TIMEOUT);
+		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_BACKLIGHT_TIMEOUT);
 	mutex_unlock(&acer->lock);
 	if (err)
 		return err;
@@ -332,7 +280,7 @@ predator_boot_animation_sound_store(struct device *dev,
 	mutex_lock(&acer->lock);
 	err = linuwu_sense_gaming_set_boot_animation_sound(acer, val == 1);
 	if (!err)
-		linuwu_sense_note_write_locked(acer, LS_FEAT_BOOT_ANIMATION);
+		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_BOOT_ANIMATION);
 	mutex_unlock(&acer->lock);
 	if (err)
 		return err;
@@ -377,20 +325,30 @@ static umode_t ls_sense_attr_is_visible(struct acer_wmi *acer,
 	if (attr == &turbo_mode.attr)
 		return linuwu_sense_fan_control_supported(acer) ? attr->mode : 0;
 	if (attr == &lcd_override.attr)
-		return (acer->caps.effective & LS_FEAT_LCD_OVERRIDE) ? attr->mode : 0;
+		return linuwu_sense_feature_is_effective(
+			       acer, LS_FEAT_LCD_OVERRIDE) ?
+			       attr->mode :
+			       0;
 	if (attr == &battery_calibration.attr)
-		return (acer->caps.effective & LS_FEAT_BATTERY_CALIBRATION) ?
+		return linuwu_sense_feature_is_effective(
+			       acer, LS_FEAT_BATTERY_CALIBRATION) ?
 			       attr->mode :
 			       0;
 	if (attr == &usb_charging.attr)
-		return (acer->caps.effective & LS_FEAT_USB_CHARGING) ? attr->mode : 0;
+		return linuwu_sense_feature_is_effective(
+			       acer, LS_FEAT_USB_CHARGING) ?
+			       attr->mode :
+			       0;
 	if (attr == &backlight_timeout.attr)
-		return (acer->caps.effective & LS_FEAT_BACKLIGHT_TIMEOUT) ?
+		return linuwu_sense_feature_is_effective(
+			       acer, LS_FEAT_BACKLIGHT_TIMEOUT) ?
 			       attr->mode :
 			       0;
 	if (attr == &boot_animation_sound.attr)
-		return (acer->caps.effective & LS_FEAT_BOOT_ANIMATION) ? attr->mode :
-								   0;
+		return linuwu_sense_feature_is_effective(
+			       acer, LS_FEAT_BOOT_ANIMATION) ?
+			       attr->mode :
+			       0;
 
 	return attr->mode;
 }
@@ -443,21 +401,24 @@ void linuwu_sense_sysfs_init(struct acer_wmi *acer)
 {
 	int err;
 
-	if (acer->capability & ACER_CAP_PREDATOR_SENSE) {
+	if (linuwu_sense_feature_has_interface(
+		    acer, LS_INTERFACE_PREDATOR_SENSE)) {
 		err = devm_device_add_group(acer->dev, &predator_sense_attr_group);
 		if (err)
 			dev_warn(acer->dev,
 				 "predator_sense attributes disabled: %d\n", err);
 	}
 
-	if (acer->capability & ACER_CAP_NITRO_SENSE_V4) {
+	if (linuwu_sense_feature_has_interface(
+		    acer, LS_INTERFACE_NITRO_SENSE_V4)) {
 		err = devm_device_add_group(acer->dev, &nitro_sense_v4_attr_group);
 		if (err)
 			dev_warn(acer->dev,
 				 "nitro_sense attributes disabled: %d\n", err);
 	}
 
-	if (acer->capability & ACER_CAP_NITRO_SENSE) {
+	if (linuwu_sense_feature_has_interface(
+		    acer, LS_INTERFACE_NITRO_SENSE)) {
 		err = devm_device_add_group(acer->dev, &nitro_sense_attr_group);
 		if (err)
 			dev_warn(acer->dev,

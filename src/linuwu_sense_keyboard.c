@@ -27,6 +27,7 @@
 
 #include "linuwu_sense.h"
 #include "linuwu_sense_keyboard.h"
+#include "linuwu_sense_feature.h"
 
 /*
  * Method IDs of the four zone keyboard backlight
@@ -198,7 +199,7 @@ static int linuwu_sense_keyboard_set_backlight(
 out:
 	kfree(output.data);
 	if (!err)
-		linuwu_sense_note_write_locked(acer, LS_FEAT_KEYBOARD_4ZONE);
+		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_KEYBOARD_4ZONE);
 
 	return err;
 }
@@ -269,7 +270,7 @@ static int linuwu_sense_keyboard_set_zone_color(
 		linuwu_sense_pr_dbg("Error setting KB color (zone %d): %d\n",
 				    zone + 1, err);
 	else
-		linuwu_sense_note_write_locked(acer, LS_FEAT_KEYBOARD_4ZONE);
+		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_KEYBOARD_4ZONE);
 
 	return err;
 }
@@ -390,7 +391,7 @@ static ssize_t four_zoned_rgb_kb_show(struct device *dev,
 	int err;
 
 	mutex_lock(&acer->lock);
-	if (!acer->caps.evidence.keyboard_backlight_read)
+	if (!linuwu_sense_feature_keyboard_backlight_readable(acer))
 		err = -EOPNOTSUPP;
 	else
 		err = linuwu_sense_keyboard_get_backlight(acer, &output);
@@ -541,7 +542,7 @@ static int four_zone_kb_state_update(struct acer_wmi *acer)
 	int err;
 	int i;
 
-	if (acer->caps.evidence.keyboard_backlight_read) {
+	if (linuwu_sense_feature_keyboard_backlight_readable(acer)) {
 		err = linuwu_sense_keyboard_get_backlight(acer, &out);
 		if (!err) {
 			kb->backlight = out;
@@ -553,7 +554,8 @@ static int four_zone_kb_state_update(struct acer_wmi *acer)
 	}
 
 	for (i = 0; i < LINUWU_SENSE_KEYBOARD_ZONE_COUNT; i++) {
-		if (!(acer->caps.evidence.keyboard_zone_read & BIT(i)))
+		if (!(linuwu_sense_feature_keyboard_zone_read_mask(acer) &
+		      BIT(i)))
 			continue;
 
 		err = linuwu_sense_keyboard_get_zone_color(
@@ -585,11 +587,12 @@ static umode_t four_zoned_kb_attr_is_visible(struct kobject *kobj,
 {
 	struct acer_wmi *acer = dev_get_drvdata(kobj_to_dev(kobj));
 
-	if (!acer || !(acer->caps.effective & LS_FEAT_KEYBOARD_4ZONE))
+	if (!linuwu_sense_feature_is_effective(acer,
+					       LS_FEAT_KEYBOARD_4ZONE))
 		return 0;
 
 	/* The effect can still be set when this firmware has no GET method. */
-	if (acer->caps.evidence.keyboard_backlight_read)
+	if (linuwu_sense_feature_keyboard_backlight_readable(acer))
 		return attr->mode;
 	return 0200;
 }
@@ -682,7 +685,8 @@ int linuwu_sense_keyboard_init(struct acer_wmi *acer)
 	void *group_id = &acer->keyboard;
 	int err;
 
-	if (!(acer->caps.effective & LS_FEAT_KEYBOARD_4ZONE))
+	if (!linuwu_sense_feature_is_effective(acer,
+					       LS_FEAT_KEYBOARD_4ZONE))
 		return 0;
 
 	/* All resources published by this frontend must roll back together. */

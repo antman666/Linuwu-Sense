@@ -17,8 +17,8 @@
 
 #include "linuwu_sense.h"
 #include "linuwu_sense_gaming.h"
+#include "linuwu_sense_feature.h"
 #include "linuwu_sense_profile.h"
-#include "linuwu_sense_quirks.h"
 
 /* Driver state private to the platform_profile frontend */
 struct linuwu_sense_profile {
@@ -172,7 +172,7 @@ acer_apply_thermal_profile_locked(struct acer_wmi *acer,
 	if (err)
 		return err;
 
-	linuwu_sense_note_write_locked(acer, LS_FEAT_THERMAL_PROFILE);
+	linuwu_sense_feature_note_write_locked(acer, LS_FEAT_THERMAL_PROFILE);
 	state->thermal_profile = profile;
 
 	return 0;
@@ -217,7 +217,8 @@ acer_predator_v4_platform_profile_set(struct device *dev,
 
 	mutex_lock(&acer->lock);
 
-	if (!acer->quirks->predator_v4) {
+	if (!linuwu_sense_feature_has_interface(acer,
+						 LS_INTERFACE_PREDATOR_SENSE)) {
 		err = acer_apply_thermal_profile_locked(acer, profile);
 		goto out;
 	}
@@ -327,7 +328,7 @@ int linuwu_sense_profile_init(struct acer_wmi *acer)
 	struct linuwu_sense_profile *state;
 	int err;
 
-	if (!(acer->caps.effective & LS_FEAT_THERMAL_PROFILE))
+	if (!linuwu_sense_feature_is_effective(acer, LS_FEAT_THERMAL_PROFILE))
 		return 0;
 
 	state = devm_kzalloc(acer->dev, sizeof(*state), GFP_KERNEL);
@@ -336,7 +337,8 @@ int linuwu_sense_profile_init(struct acer_wmi *acer)
 
 	acer->profile = state;
 
-	if (acer->quirks->predator_v4) {
+	if (linuwu_sense_feature_has_interface(acer,
+						 LS_INTERFACE_PREDATOR_SENSE)) {
 		err = acer_thermal_profile_init(acer);
 		if (err)
 			dev_warn(acer->dev,
@@ -361,7 +363,8 @@ int linuwu_sense_profile_cycle(struct acer_wmi *acer)
 	enum platform_profile_option next;
 	int err;
 
-	if (!state || !acer->quirks->predator_v4)
+	if (!state || !linuwu_sense_feature_has_interface(acer,
+						 LS_INTERFACE_PREDATOR_SENSE))
 		return 0;
 
 	mutex_lock(&acer->lock);

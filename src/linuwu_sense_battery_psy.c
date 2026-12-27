@@ -19,6 +19,7 @@
 
 #include "linuwu_sense.h"
 #include "linuwu_sense_battery.h"
+#include "linuwu_sense_feature.h"
 #include "linuwu_sense_battery_psy.h"
 
 /*
@@ -102,7 +103,7 @@ static int acer_battery_ext_set_property(struct power_supply *psy,
 		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_BATTERY),
 		LINUWU_SENSE_BATTERY_MODE_HEALTH, status);
 	if (!ret)
-		linuwu_sense_note_write_locked(acer, LS_FEAT_BATTERY_HEALTH);
+		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_BATTERY_HEALTH);
 	mutex_unlock(&acer->lock);
 
 	if (!ret)
@@ -201,7 +202,7 @@ int linuwu_sense_battery_psy_init(struct acer_wmi *acer)
 	struct linuwu_sense_battery_ext *battery;
 	int err;
 
-	if (!(acer->caps.effective & LS_FEAT_BATTERY_HEALTH))
+	if (!linuwu_sense_feature_is_effective(acer, LS_FEAT_BATTERY_HEALTH))
 		return 0;
 
 	battery = devm_kzalloc(acer->dev, sizeof(*battery), GFP_KERNEL);

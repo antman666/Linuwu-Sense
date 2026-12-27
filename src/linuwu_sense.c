@@ -33,6 +33,7 @@
 #include "linuwu_sense_battery_psy.h"
 #include "linuwu_sense_event.h"
 #include "linuwu_sense_fan.h"
+#include "linuwu_sense_feature.h"
 #include "linuwu_sense_gaming.h"
 #include "linuwu_sense_hwmon.h"
 #include "linuwu_sense_input.h"
@@ -499,74 +500,13 @@ static int linuwu_sense_config_init(void)
 }
 
 /*
- * Family bits select the userspace frontend group and are not switchable.
- * The individual controls are derived from caps.effective by
- * ls_update_capability().
- */
-static void set_quirks(struct acer_wmi *acer)
-{
-	const struct linuwu_sense_quirks *quirks = acer->quirks;
-
-	if (quirks->nitro_sense)
-		acer->capability |= ACER_CAP_NITRO_SENSE;
-	if (quirks->predator_v4)
-		acer->capability |= ACER_CAP_PREDATOR_SENSE;
-	if (quirks->nitro_v4)
-		acer->capability |= ACER_CAP_NITRO_SENSE_V4;
-}
-
-static void ls_update_capability(struct acer_wmi *acer)
-{
-	acer->capability &= ~(ACER_CAP_TURBO_FAN | ACER_CAP_PLATFORM_PROFILE |
-			      ACER_CAP_FAN_SPEED_READ);
-
-	if (acer->caps.effective & LS_FEAT_FAN_CONTROL)
-		acer->capability |= ACER_CAP_TURBO_FAN;
-	if (acer->caps.effective & LS_FEAT_THERMAL_PROFILE)
-		acer->capability |= ACER_CAP_PLATFORM_PROFILE;
-	if (acer->caps.effective & LS_FEAT_FAN_TACH)
-		acer->capability |= ACER_CAP_FAN_SPEED_READ;
-}
-
-/*
- * A frontend failed to register. The hardware may still support the feature,
- * so keep the verification result and record the publish failure separately.
+ * A frontend failed to register. The hardware verification remains available
+ * for diagnostics, while the feature manager removes it from the published
+ * interface set.
  */
 static void ls_publish_failed(struct acer_wmi *acer, u32 feature, int err)
 {
-	int index = ls_feature_index(feature);
-
-	acer->caps.effective &= ~feature;
-
-	if (index >= 0 && index < LS_FEAT_COUNT)
-		acer->caps.publish_err[index] = err;
-
-	ls_update_capability(acer);
-}
-
-/*
- * Record a successful real write. This is runtime evidence: it never turns a
- * feature on, it only documents that a write path the verification could not
- * exercise actually worked.
- */
-void linuwu_sense_note_write_locked(struct acer_wmi *acer, u32 feature)
-{
-	lockdep_assert_held(&acer->lock);
-	acer->caps.write_ok |= feature;
-}
-
-/*
- * General interface convenience methods
- */
-
-static bool has_cap(const struct acer_wmi *acer, u32 cap)
-{
-	return acer->capability & cap;
-}
-
-static bool has_feature(const struct acer_wmi *acer, u32 feature)
-{
-	return acer->caps.effective & feature;
+	linuwu_sense_feature_publish_failed(acer, feature, err);
 }
 
 /*
@@ -607,32 +547,14 @@ static void ls_verify_record(struct acer_wmi *acer,
 			     const struct linuwu_sense_feature_desc *feature,
 			     int err)
 {
-	int index = ls_feature_index(feature->bit);
-
-	if (index < 0 || index >= LS_FEAT_COUNT)
-		return;
-
-	acer->caps.last_err[index] = err;
+	linuwu_sense_feature_record_probe(acer, feature->bit, err);
 
 	if (!err) {
-		acer->caps.state[index] = LS_PROBE_SUPPORTED;
-		acer->caps.read_ok |= feature->bit;
-		acer->caps.available |= feature->bit;
 		linuwu_sense_dbg(acer->parent,
 				 "feature %s: verification succeeded\n",
 				 feature->name);
 		return;
 	}
-
-	acer->caps.available &= ~feature->bit;
-	acer->caps.read_ok &= ~feature->bit;
-
-	if (err == -ENODEV)
-		acer->caps.state[index] = LS_PROBE_DEFERRED;
-	else if (err == -EOPNOTSUPP)
-		acer->caps.state[index] = LS_PROBE_UNSUPPORTED;
-	else
-		acer->caps.state[index] = LS_PROBE_INCONCLUSIVE;
 
 	if (err == -EOPNOTSUPP) {
 		linuwu_sense_dbg(acer->parent,
@@ -659,15 +581,7 @@ static void ls_verify_record(struct acer_wmi *acer,
 static void ls_deny_record(struct acer_wmi *acer,
 			   const struct linuwu_sense_feature_desc *feature)
 {
-	int index = ls_feature_index(feature->bit);
-
-	if (index < 0 || index >= LS_FEAT_COUNT)
-		return;
-
-	acer->caps.state[index] = LS_PROBE_UNSUPPORTED;
-	acer->caps.last_err[index] = -EOPNOTSUPP;
-	acer->caps.read_ok |= feature->bit;
-	acer->caps.available &= ~feature->bit;
+	linuwu_sense_feature_record_denied(acer, feature->bit);
 
 	dev_warn(
 		acer->parent,
@@ -684,16 +598,7 @@ static void ls_probe_defer(struct acer_wmi *acer,
 			   const struct linuwu_sense_feature_desc *feature,
 			   unsigned long missing)
 {
-	int index = ls_feature_index(feature->bit);
-
-	if (index < 0 || index >= LS_FEAT_COUNT)
-		return;
-
-	acer->caps.state[index] = LS_PROBE_DEFERRED;
-	acer->caps.last_err[index] = -ENODEV;
-	acer->caps.available &= ~feature->bit;
-	acer->caps.read_ok &= ~feature->bit;
-	acer->caps.effective &= ~feature->bit;
+	linuwu_sense_feature_record_deferred(acer, feature->bit);
 
 	dev_warn(
 		acer->parent,
@@ -703,39 +608,33 @@ static void ls_probe_defer(struct acer_wmi *acer,
 
 static void ls_defer_missing_features(struct acer_wmi *acer)
 {
-	unsigned long missing;
+	unsigned long required =
+		ls_required_endpoints(~linuwu_sense_feature_disabled_mask(acer));
+	unsigned long present =
+		linuwu_sense_feature_endpoints_present(acer);
+	unsigned long missing = required & ~present;
 	unsigned int i;
 
-	acer->caps.endpoints_required =
-		ls_required_endpoints(~acer->caps.disabled);
-	missing = acer->caps.endpoints_required & ~acer->caps.endpoints_present;
+	linuwu_sense_feature_set_endpoints_required(acer, required);
 	if (!missing)
 		return;
 
 	dev_info(acer->parent,
 		 "endpoints: required 0x%lx, present 0x%lx, missing 0x%lx\n",
-		 acer->caps.endpoints_required, acer->caps.endpoints_present,
-		 missing);
+		 required, present, missing);
 
 	for (i = 0; i < ARRAY_SIZE(linuwu_sense_features); i++) {
 		const struct linuwu_sense_feature_desc *feature =
 			&linuwu_sense_features[i];
 		unsigned long feature_missing;
 
-		if (acer->caps.disabled & feature->bit)
+		if (linuwu_sense_feature_is_disabled(acer, feature->bit))
 			continue;
 
 		feature_missing = feature->requires & missing;
 		if (feature_missing)
 			ls_probe_defer(acer, feature, feature_missing);
 	}
-}
-
-static bool ls_valid_fan_mode(enum linuwu_sense_fan_mode mode)
-{
-	return mode == LINUWU_SENSE_FAN_MODE_AUTO ||
-	       mode == LINUWU_SENSE_FAN_MODE_TURBO ||
-	       mode == LINUWU_SENSE_FAN_MODE_CUSTOM;
 }
 
 static int ls_probe_fan_tach(struct acer_wmi *acer,
@@ -751,7 +650,6 @@ static int ls_probe_fan_tach(struct acer_wmi *acer,
 		return err;
 
 	ev->sensors = sensors;
-
 	if (!linuwu_sense_gaming_sensor_is_supported(
 		    sensors, LINUWU_SENSE_GAMING_SENSOR_CPU_FAN_SPEED) &&
 	    !linuwu_sense_gaming_sensor_is_supported(
@@ -764,55 +662,15 @@ static int ls_probe_fan_tach(struct acer_wmi *acer,
 static int ls_probe_fan_control(struct acer_wmi *acer,
 				struct linuwu_sense_evidence *ev)
 {
-	enum linuwu_sense_fan_mode mode;
-	struct wmi_device *wdev;
-	u8 read = 0;
-	u8 pwm_read = 0;
-	u8 speed;
-	int err = 0;
-	int ret;
-	int fan;
+	struct linuwu_sense_fan_probe probe;
+	int err;
 
-	mutex_lock(&acer->lock);
-	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
-	if (!wdev) {
-		mutex_unlock(&acer->lock);
-		return -ENODEV;
-	}
+	err = linuwu_sense_fan_probe(acer, &probe);
+	if (err)
+		return err;
 
-	for (fan = LINUWU_SENSE_FAN_CPU; fan <= LINUWU_SENSE_FAN_GPU; fan++) {
-		ret = linuwu_sense_fan_get_mode(wdev, fan, &mode);
-		if (ret) {
-			if (!err)
-				err = ret;
-			continue;
-		}
-
-		if (!ls_valid_fan_mode(mode)) {
-			if (!err)
-				err = -EIO;
-			continue;
-		}
-
-		read |= BIT(fan);
-
-		/* Method 17 reports the stored manual duty setpoint. */
-		ret = linuwu_sense_fan_get_speed(wdev, fan, &speed);
-		if (!ret && speed <= 100)
-			pwm_read |= BIT(fan);
-	}
-	mutex_unlock(&acer->lock);
-
-	ev->fan_read = read;
-	ev->fan_pwm_read = pwm_read;
-	ev->fan_pwm_write_readback = 0;
-
-	if (!read) {
-		if (err)
-			return err;
-		return -EOPNOTSUPP;
-	}
-
+	ev->fan_read = probe.readable;
+	ev->fan_pwm_read = probe.pwm_readable;
 	return 0;
 }
 
@@ -976,64 +834,32 @@ static void acer_wmi_verify_features(struct acer_wmi *acer)
 			&linuwu_sense_features[i];
 		int err;
 
-		if (acer->caps.disabled & feature->bit)
+		if (linuwu_sense_feature_is_disabled(acer, feature->bit))
 			continue;
 
 		/* Already recorded as deferred by the endpoint check. */
-		if (feature->requires & ~acer->caps.endpoints_present)
+		if (feature->requires &
+		    ~linuwu_sense_feature_endpoints_present(acer))
 			continue;
 
 		memset(&ev, 0, sizeof(ev));
 		err = feature->verify(acer, &ev);
-		if (!err) {
-			switch (feature->bit) {
-			case LS_FEAT_FAN_TACH:
-				acer->caps.evidence.sensors = ev.sensors;
-				break;
-			case LS_FEAT_FAN_CONTROL:
-				acer->caps.evidence.fan_read = ev.fan_read;
-				acer->caps.evidence.fan_pwm_read =
-					ev.fan_pwm_read;
-				break;
-			case LS_FEAT_KEYBOARD_4ZONE:
-				acer->caps.evidence.keyboard_backlight_read =
-					ev.keyboard_backlight_read;
-				acer->caps.evidence.keyboard_zone_read =
-					ev.keyboard_zone_read;
-				break;
-			case LS_FEAT_BATTERY_HEALTH:
-			case LS_FEAT_BATTERY_CALIBRATION:
-				acer->caps.evidence.battery_read |=
-					ev.battery_read;
-				break;
-			case LS_FEAT_THERMAL_PROFILE:
-				acer->caps.evidence.profiles = ev.profiles;
-				break;
-			default:
-				break;
-			}
-		}
+		if (!err)
+			linuwu_sense_feature_set_evidence(acer, feature->bit, &ev);
 
-		if (!err && (acer->quirks->deny & feature->bit))
+		if (!err &&
+		    (linuwu_sense_feature_denied_mask(acer) & feature->bit))
 			ls_deny_record(acer, feature);
 		else
 			ls_verify_record(acer, feature, err);
 	}
 
-	acer->caps.available &= ~acer->caps.disabled;
-	acer->caps.effective = acer->caps.available & ~acer->caps.disabled;
-
-	if (acer->caps.effective & LS_FEAT_FAN_CONTROL) {
-		acer->fan.cpu_control = !!(acer->caps.evidence.fan_read &
-					   BIT(LINUWU_SENSE_FAN_CPU));
-		acer->fan.gpu_control = !!(acer->caps.evidence.fan_read &
-					   BIT(LINUWU_SENSE_FAN_GPU));
-	} else {
-		acer->fan.cpu_control = false;
-		acer->fan.gpu_control = false;
-	}
-
-	ls_update_capability(acer);
+	linuwu_sense_feature_update_effective(acer);
+	linuwu_sense_fan_configure(
+		acer,
+		linuwu_sense_feature_is_effective(acer, LS_FEAT_FAN_CONTROL) ?
+			linuwu_sense_feature_fan_read_mask(acer) :
+			0);
 }
 
 static void acer_wmi_notify(struct wmi_device *wdev,
@@ -1073,19 +899,21 @@ static void acer_wmi_notify(struct wmi_device *wdev,
 						 event.device_state);
 		break;
 	case LINUWU_SENSE_EVENT_PROFILE_CYCLE:
-		if (has_cap(acer, ACER_CAP_PLATFORM_PROFILE))
+		if (linuwu_sense_feature_is_effective(acer, LS_FEAT_THERMAL_PROFILE))
 			linuwu_sense_profile_cycle(acer);
 		break;
 	case LINUWU_SENSE_EVENT_POWER_SOURCE:
-		if (acer->quirks->predator_v4 &&
-		    has_cap(acer, ACER_CAP_PLATFORM_PROFILE))
+		if (linuwu_sense_feature_has_interface(
+			    acer, LS_INTERFACE_PREDATOR_SENSE) &&
+		    linuwu_sense_feature_is_effective(acer,
+						      LS_FEAT_THERMAL_PROFILE))
 			linuwu_sense_profile_power_source_changed(acer,
 								  event.on_ac);
 		break;
 	case LINUWU_SENSE_EVENT_BATTERY_BOOST:
 		break;
 	case LINUWU_SENSE_EVENT_CALIBRATION:
-		if (has_feature(acer, LS_FEAT_BATTERY_CALIBRATION)) {
+		if (linuwu_sense_feature_is_effective(acer, LS_FEAT_BATTERY_CALIBRATION)) {
 			mutex_lock(&acer->lock);
 			err = linuwu_sense_battery_set_mode(
 				linuwu_sense_endpoint_get(
@@ -1093,7 +921,7 @@ static void acer_wmi_notify(struct wmi_device *wdev,
 				LINUWU_SENSE_BATTERY_MODE_CALIBRATION,
 				event.enabled);
 			if (!err)
-				linuwu_sense_note_write_locked(
+				linuwu_sense_feature_note_write_locked(
 					acer, LS_FEAT_BATTERY_CALIBRATION);
 			mutex_unlock(&acer->lock);
 			if (err)
@@ -1160,7 +988,7 @@ static int acer_platform_probe(struct platform_device *pdev)
 	if (err)
 		dev_warn(&pdev->dev, "input frontend disabled: %d\n", err);
 
-	if (has_feature(acer, LS_FEAT_THERMAL_PROFILE)) {
+	if (linuwu_sense_feature_is_effective(acer, LS_FEAT_THERMAL_PROFILE)) {
 		err = linuwu_sense_profile_init(acer);
 		if (err) {
 			dev_warn(&pdev->dev,
@@ -1170,18 +998,8 @@ static int acer_platform_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (has_cap(acer, ACER_CAP_TURBO_FAN)) {
-		u8 written = 0;
-
-		mutex_lock(&acer->lock);
-		acer->fan.control_stopped = false;
-		err = linuwu_sense_fan_set_turbo_mode_locked(acer, false, &written);
-		if (!err && written) {
-			acer->caps.evidence.fan_write |= written;
-			linuwu_sense_note_write_locked(acer,
-						       LS_FEAT_FAN_CONTROL);
-		}
-		mutex_unlock(&acer->lock);
+	if (linuwu_sense_fan_control_supported(acer)) {
+		err = linuwu_sense_fan_start(acer);
 
 		/*
 		 * The read verification is enough to expose fan control. The
@@ -1200,7 +1018,7 @@ static int acer_platform_probe(struct platform_device *pdev)
 
 	linuwu_sense_sysfs_init(acer);
 
-	if (has_feature(acer, LS_FEAT_KEYBOARD_4ZONE)) {
+	if (linuwu_sense_feature_is_effective(acer, LS_FEAT_KEYBOARD_4ZONE)) {
 		err = linuwu_sense_keyboard_init(acer);
 		if (err) {
 			dev_warn(&pdev->dev, "keyboard frontend disabled: %d\n",
@@ -1209,7 +1027,7 @@ static int acer_platform_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (has_feature(acer, LS_FEAT_BATTERY_HEALTH)) {
+	if (linuwu_sense_feature_is_effective(acer, LS_FEAT_BATTERY_HEALTH)) {
 		err = linuwu_sense_battery_psy_init(acer);
 		if (err) {
 			dev_warn(&pdev->dev,
@@ -1222,8 +1040,8 @@ static int acer_platform_probe(struct platform_device *pdev)
 	 * The hwmon frontend provides the sensor readings and the fan control:
 	 * register it when the machine has at least one of them.
 	 */
-	if (has_cap(acer, ACER_CAP_FAN_SPEED_READ) ||
-	    has_cap(acer, ACER_CAP_TURBO_FAN)) {
+	if (linuwu_sense_feature_is_effective(acer, LS_FEAT_FAN_TACH) ||
+	    linuwu_sense_fan_control_supported(acer)) {
 		err = acer_wmi_hwmon_init(acer, acer->dev);
 		if (err) {
 			dev_warn(&pdev->dev, "hwmon frontend disabled: %d\n",
@@ -1270,10 +1088,7 @@ static void acer_platform_remove(struct platform_device *pdev)
 	 * callback returned, so fan.control_stopped closes the window in which
 	 * a concurrent hwmon write could enter manual mode again.
 	 */
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_fan_restore_mode_locked(acer);
-	acer->fan.control_stopped = true;
-	mutex_unlock(&acer->lock);
+	err = linuwu_sense_fan_shutdown(acer);
 
 	if (err && err != -ENODEV)
 		dev_warn(&pdev->dev, "unable to restore fan mode: %d\n", err);
@@ -1447,14 +1262,29 @@ acer_wmi_instance_create(struct device *parent,
 
 	acer->parent = parent;
 	acer->quirks = acer_wmi_quirks;
+	acer->config = &linuwu_sense_config;
 	acer->endpoints_expected = topo->endpoints;
 	acer->probes_expected = topo->devices;
 	mutex_init(&acer->lock);
 	mutex_init(&acer->event_lock);
 	INIT_LIST_HEAD(&acer->node);
-	list_add_tail(&acer->node, &acer_wmi_instances);
 
+	if (linuwu_sense_features_init(acer, linuwu_sense_config.disabled,
+				       acer->quirks->deny))
+		goto err_destroy_locks;
+	if (linuwu_sense_fan_init(acer))
+		goto err_features;
+
+	list_add_tail(&acer->node, &acer_wmi_instances);
 	return acer;
+
+err_features:
+	linuwu_sense_features_exit(acer);
+err_destroy_locks:
+	mutex_destroy(&acer->lock);
+	mutex_destroy(&acer->event_lock);
+	kfree(acer);
+	return NULL;
 }
 
 /*
@@ -1528,6 +1358,8 @@ static void acer_wmi_instance_free(struct acer_wmi *acer)
 
 	acer_wmi_instance_deactivate(acer);
 	list_del_init(&acer->node);
+	linuwu_sense_fan_exit(acer);
+	linuwu_sense_features_exit(acer);
 	mutex_destroy(&acer->lock);
 	mutex_destroy(&acer->event_lock);
 	kfree(acer);
@@ -1706,7 +1538,7 @@ static void acer_wmi_wdev_remove(struct wmi_device *wdev)
 	 */
 	mutex_lock(&acer->lock);
 	if (wdev_data->guid == ACER_WMI_GUID_WMID_GAMING)
-		err = linuwu_sense_fan_restore_mode_locked(acer);
+		err = linuwu_sense_fan_endpoint_remove_locked(acer);
 	acer_wmi_endpoint_release(acer, wdev_data->guid, wdev);
 	mutex_unlock(&acer->lock);
 
@@ -1740,7 +1572,7 @@ static struct wmi_driver acer_wmi_driver = {
 static int acer_wmi_instance_setup(struct acer_wmi *acer)
 {
 	struct acer_wmi *other;
-	unsigned int i;
+	unsigned long endpoints;
 	int err, id = PLATFORM_DEVID_NONE;
 
 	lockdep_assert_held(&acer_wmi_instances_lock);
@@ -1749,27 +1581,9 @@ static int acer_wmi_instance_setup(struct acer_wmi *acer)
 		return -ENODEV;
 
 	mutex_lock(&acer->lock);
-	if (linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE))
-		acer->capability |= ACER_CAP_SET_FUNCTION_MODE;
-	acer->caps.endpoints_present = ls_endpoints_present(acer);
+	endpoints = ls_endpoints_present(acer);
 	mutex_unlock(&acer->lock);
-
-	set_quirks(acer);
-
-	acer->config = &linuwu_sense_config;
-	acer->caps.disabled = linuwu_sense_config.disabled;
-	acer->caps.denied = acer->quirks->deny;
-	acer->caps.available = 0;
-	acer->caps.effective = 0;
-	acer->caps.read_ok = 0;
-	acer->caps.write_ok = 0;
-	memset(&acer->caps.evidence, 0, sizeof(acer->caps.evidence));
-
-	for (i = 0; i < LS_FEAT_COUNT; i++) {
-		acer->caps.state[i] = LS_PROBE_NOT_PROBED;
-		acer->caps.last_err[i] = 0;
-		acer->caps.publish_err[i] = 0;
-	}
+	linuwu_sense_feature_set_endpoints(acer, endpoints, 0);
 
 	/*
 	 * Bring up the firmware side of the Acer interface before probing the
@@ -1780,8 +1594,7 @@ static int acer_wmi_instance_setup(struct acer_wmi *acer)
 	 * terminal failure.
 	 */
 	mutex_lock(&acer->lock);
-	if (linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE) &&
-	    (acer->capability & ACER_CAP_SET_FUNCTION_MODE)) {
+	if (linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE)) {
 		if (linuwu_sense_gaming_enable_rf_button(acer))
 			dev_warn(acer->parent, "cannot enable RF button\n");
 
@@ -1805,16 +1618,19 @@ static int acer_wmi_instance_setup(struct acer_wmi *acer)
 	linuwu_sense_dbg(
 		acer->parent,
 		"disabled 0x%x, denied 0x%x, available 0x%x, effective 0x%x\n",
-		acer->caps.disabled, acer->caps.denied, acer->caps.available,
-		acer->caps.effective);
+		linuwu_sense_feature_disabled_mask(acer),
+		linuwu_sense_feature_denied_mask(acer),
+		linuwu_sense_feature_available_mask(acer),
+		linuwu_sense_feature_effective_mask(acer));
 
 	/*
 	 * Nothing to publish: no feature survived the verification and there
 	 * is no event endpoint for the hotkey input. Keep the instance for
 	 * the debugfs dump, but do not create an empty platform device.
 	 */
-	if (!acer->caps.effective &&
-	    !(acer->caps.endpoints_present & LS_EP(ACER_WMI_GUID_EVENT))) {
+	if (!linuwu_sense_feature_effective_mask(acer) &&
+	    !(linuwu_sense_feature_endpoints_present(acer) &
+	      LS_EP(ACER_WMI_GUID_EVENT))) {
 		linuwu_sense_dbg(
 			acer->parent,
 			"no usable Acer interface, not publishing a platform device\n");
@@ -1899,8 +1715,8 @@ static void acer_wmi_teardown(void)
 	mutex_unlock(&acer_wmi_instances_lock);
 }
 
-static const char *ls_probe_state_name(const struct linuwu_sense_caps *caps,
-				       u32 bit)
+static const char *ls_probe_state_name(
+	const struct linuwu_sense_feature_snapshot *caps, u32 bit)
 {
 	int index = ls_feature_index(bit);
 
@@ -1925,8 +1741,8 @@ static const char *ls_probe_state_name(const struct linuwu_sense_caps *caps,
 	}
 }
 
-static const char *ls_write_state_name(const struct linuwu_sense_caps *caps,
-				       u32 bit)
+static const char *ls_write_state_name(
+	const struct linuwu_sense_feature_snapshot *caps, u32 bit)
 {
 	/* fan_tach is the only feature without a write path. */
 	if (bit == LS_FEAT_FAN_TACH)
@@ -1939,7 +1755,7 @@ static const char *ls_write_state_name(const struct linuwu_sense_caps *caps,
 }
 
 static void ls_evidence_show(struct seq_file *m,
-			     const struct linuwu_sense_caps *caps,
+			     const struct linuwu_sense_feature_snapshot *caps,
 			     const struct linuwu_sense_feature_desc *feature)
 {
 	switch (feature->bit) {
@@ -1981,7 +1797,7 @@ static void ls_evidence_show(struct seq_file *m,
 static void ls_caps_show_one(struct seq_file *m, struct acer_wmi *acer)
 {
 	const char *model = dmi_get_system_info(DMI_PRODUCT_NAME);
-	struct linuwu_sense_caps caps;
+	struct linuwu_sense_feature_snapshot caps;
 	unsigned long live;
 	u8 fan_mode_uncertain;
 	unsigned int i;
@@ -1992,9 +1808,9 @@ static void ls_caps_show_one(struct seq_file *m, struct acer_wmi *acer)
 	 * though the verified feature set intentionally stays unchanged.
 	 */
 	mutex_lock(&acer->lock);
-	caps = acer->caps;
+	linuwu_sense_feature_snapshot_locked(acer, &caps);
 	live = ls_endpoints_present(acer);
-	fan_mode_uncertain = acer->fan.mode_uncertain;
+	fan_mode_uncertain = linuwu_sense_fan_mode_uncertain_locked(acer);
 	mutex_unlock(&acer->lock);
 
 	seq_printf(m, "device: %s\n",

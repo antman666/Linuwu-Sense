@@ -16,110 +16,15 @@
 #include <linux/mutex.h>
 #include <linux/types.h>
 
-#include "linuwu_sense_fan.h"
-
 struct device;
+struct linuwu_sense_feature_state;
+struct linuwu_sense_fan_state;
 struct linuwu_sense_input;
 struct linuwu_sense_keyboard;
 struct linuwu_sense_profile;
 struct linuwu_sense_quirks;
 struct platform_device;
 struct wmi_device;
-
-/*
- * Interface capability flags. The family flags select the userspace frontend
- * group, the feature flags below decide which individual controls exist.
- */
-#define ACER_CAP_SET_FUNCTION_MODE BIT(5)
-#define ACER_CAP_TURBO_FAN BIT(9)
-#define ACER_CAP_PLATFORM_PROFILE BIT(10)
-#define ACER_CAP_FAN_SPEED_READ BIT(11)
-#define ACER_CAP_PREDATOR_SENSE BIT(12)
-#define ACER_CAP_NITRO_SENSE BIT(13)
-#define ACER_CAP_NITRO_SENSE_V4 BIT(14)
-
-/*
- * Independently verified hardware features. feature=<name>.enable=0 is an
- * opt-out; otherwise the evidence collected from the firmware at load time
- * decides whether a feature is available. The DMI table only selects the
- * supported model and its interface family.
- */
-#define LS_FEAT_FAN_TACH BIT(0)
-#define LS_FEAT_FAN_CONTROL BIT(1)
-#define LS_FEAT_THERMAL_PROFILE BIT(2)
-#define LS_FEAT_KEYBOARD_4ZONE BIT(3)
-#define LS_FEAT_BATTERY_HEALTH BIT(4)
-#define LS_FEAT_USB_CHARGING BIT(5)
-#define LS_FEAT_BACKLIGHT_TIMEOUT BIT(6)
-#define LS_FEAT_BOOT_ANIMATION BIT(7)
-#define LS_FEAT_LCD_OVERRIDE BIT(8)
-#define LS_FEAT_BATTERY_CALIBRATION BIT(9)
-
-#define LS_FEAT_COUNT 10
-
-#define LS_BATTERY_READ_HEALTH BIT(0)
-#define LS_BATTERY_READ_CALIBRATION BIT(1)
-
-enum linuwu_sense_probe_state {
-	LS_PROBE_NOT_PROBED,
-	LS_PROBE_SUPPORTED,
-	LS_PROBE_UNSUPPORTED,
-	LS_PROBE_INCONCLUSIVE,
-	LS_PROBE_DEFERRED,
-};
-
-/*
- * Evidence collected by the verification of one feature. A feature is only
- * available when its verification produced a definite positive result; a
- * transport error is not evidence either way and leaves the feature disabled.
- *
- * The read and write halves are kept separate on purpose: a readable fan mode
- * does not prove that the mode can be written, and a successful real write is
- * recorded independently of the read probe.
- */
-struct linuwu_sense_evidence {
-	u64 sensors;          /* fan_tach: supported sensor bitmap */
-	unsigned long profiles; /* thermal_profile: supported choices */
-	u8 fan_read;          /* fan_control: channels with a valid mode read */
-	u8 fan_write;         /* fan_control: channels with a verified write */
-	u8 fan_pwm_read; /* channels with a valid Method 17 setpoint read */
-	u8 fan_pwm_write_readback; /* Method 16 writes confirmed by Method 17 */
-	u8 keyboard_backlight_read;
-	u8 keyboard_zone_read; /* successfully readable zone bitmap */
-	u8 battery_read;       /* LS_BATTERY_READ_* */
-};
-
-/*
- * Per feature state of one instance. The feature bit index is used as array
- * index (LS_FEAT_FAN_TACH is index 0, ...).
- */
-struct linuwu_sense_caps {
-	/* Model quirk vetoes, for diagnostics only. */
-	u32 denied;
-	/* Explicitly disabled through feature=<name>.enable=0. */
-	u32 disabled;
-	/* Features whose verification produced a definite positive result. */
-	u32 available;
-	/* available & ~disabled, the set the frontends may publish. */
-	u32 effective;
-	/* Features with valid read evidence and with an observed real write. */
-	u32 read_ok;
-	u32 write_ok;
-
-	u8 state[LS_FEAT_COUNT];
-	s16 last_err[LS_FEAT_COUNT];
-	s16 publish_err[LS_FEAT_COUNT];
-	struct linuwu_sense_evidence evidence;
-
-	/*
-	 * The endpoints that were claimed when the instance was set up and
-	 * the endpoints the enabled features declare as required. The
-	 * difference decides which features are deferred instead of being
-	 * verified.
-	 */
-	unsigned long endpoints_present;
-	unsigned long endpoints_required;
-};
 
 /*
  * Keyboard zone colours configured through options= at module load. This is
@@ -207,14 +112,10 @@ struct acer_wmi {
 	struct wmi_device *wdevs[ACER_WMI_GUID_COUNT];
 
 	/*
-	 * Opaque state owned by the Linux subsystem frontends. The pointers
-	 * are published by the logical platform device probe before @ready is
-	 * set and stay valid until every frontend was unregistered and its
-	 * state released: the last devres action of the platform device
-	 * clears them afterwards. This lets the WMI event path use them under
-	 * @event_lock while the subsystem frontends use them under @lock. The
-	 * core driver only stores the pointers, the component that allocated
-	 * the state is responsible for its content.
+	 * Opaque frontend state. The pointers are published by the logical
+	 * platform device probe before @ready is set and stay valid until
+	 * every frontend has been unregistered. The owning component controls
+	 * the contents and lifetime; the core only stores the pointers.
 	 */
 	struct linuwu_sense_input *input;
 	struct linuwu_sense_keyboard *keyboard;
@@ -262,29 +163,21 @@ struct acer_wmi {
 	 */
 	bool platform_probe_ok;
 
-	/*
-	 * Capabilities derived from the effective feature set, plus the
-	 * interface family selected by the quirks.
-	 */
-	u32 capability;
-
-	/* The model specific quirks which matched this machine */
+	/* Model-specific hardware quirks selected for this machine. */
 	const struct linuwu_sense_quirks *quirks;
 
-	/* Static load time feature configuration (feature= and options=) */
+	/* Static load-time feature configuration (feature= and options=). */
 	const struct linuwu_sense_config *config;
 
-	/* Disabled, available, effective and evidence state */
-	struct linuwu_sense_caps caps;
-
-	/* State owned by the Acer fan-control feature. */
-	struct linuwu_sense_fan_state fan;
+	/* Opaque state owned exclusively by the feature and fan managers. */
+	struct linuwu_sense_feature_state *features;
+	struct linuwu_sense_fan_state *fan;
 
 	/*
-	 * Protects the endpoint claims in @wdevs[] and the fan-control state,
-	 * and serializes the Acer WMI method invocations issued by the control
-	 * surface, the WMI event path and the subsystem frontends. May be held
-	 * across ACPI/WMI operations, so it must stay a mutex.
+	 * Protects endpoint claims in @wdevs[], manager state owned by the
+	 * feature and fan components, and serializes Acer WMI method invocations
+	 * issued by the control surface, WMI event path and subsystem frontends.
+	 * May be held across ACPI/WMI operations, so it must stay a mutex.
 	 *
 	 * Lock order: acer_wmi_instances_lock -> @event_lock -> @lock.
 	 */
@@ -309,8 +202,5 @@ struct acer_wmi {
  */
 struct wmi_device *linuwu_sense_endpoint_get(struct acer_wmi *acer,
 					     enum acer_wmi_guid guid);
-
-/* Caller must hold acer->lock. Records that a feature's write path succeeded. */
-void linuwu_sense_note_write_locked(struct acer_wmi *acer, u32 feature);
 
 #endif /* _LINUWU_SENSE_H_ */
