@@ -14,4 +14,5 @@ linuwu_sense-y := \
 	src/linuwu_sense_input.o \
 	src/linuwu_sense_keyboard.o \
 	src/linuwu_sense_profile.o \
+	src/linuwu_sense_sysfs.o \
 	src/linuwu_sense_quirks.o
