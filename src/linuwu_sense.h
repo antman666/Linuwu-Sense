@@ -277,14 +277,11 @@ struct acer_wmi {
 	/* Disabled, available, effective and evidence state */
 	struct linuwu_sense_caps caps;
 
-	/* Fans that are usable for control on this instance */
-	bool cpu_fan_control;
-	bool gpu_fan_control;
-	/* Channels whose post-failure mode could not be restored or confirmed. */
-	u8 fan_mode_uncertain;
+	/* State owned by the Acer fan-control feature. */
+	struct linuwu_sense_fan_state fan;
 
 	/*
-	 * Protects the endpoint claims in @wdevs[] and @fan_control_stopped,
+	 * Protects the endpoint claims in @wdevs[] and the fan-control state,
 	 * and serializes the Acer WMI method invocations issued by the control
 	 * surface, the WMI event path and the subsystem frontends. May be held
 	 * across ACPI/WMI operations, so it must stay a mutex.
@@ -300,13 +297,6 @@ struct acer_wmi {
 	 */
 	struct mutex event_lock;
 	bool ready;
-
-	/*
-	 * Set after the fans were handed back to the firmware while the logical
-	 * device is removed. Fan control writes which acquire @lock afterwards
-	 * must fail instead of entering manual mode again. Protected by @lock.
-	 */
-	bool fan_control_stopped;
 };
 
 /*
@@ -319,13 +309,6 @@ struct acer_wmi {
  */
 struct wmi_device *linuwu_sense_endpoint_get(struct acer_wmi *acer,
 					     enum acer_wmi_guid guid);
-
-/* Caller holds acer->lock; set_verified requires successful SET and readback. */
-int acer_wmi_set_fan_mode_locked(struct acer_wmi *acer,
-				 struct wmi_device *wdev,
-				 enum linuwu_sense_fan fan,
-				 enum linuwu_sense_fan_mode mode,
-				 bool *set_verified);
 
 /* Caller must hold acer->lock. Records that a feature's write path succeeded. */
 void linuwu_sense_note_write_locked(struct acer_wmi *acer, u32 feature);

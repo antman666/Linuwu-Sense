@@ -1022,228 +1022,16 @@ static void acer_wmi_verify_features(struct acer_wmi *acer)
 	acer->caps.effective = acer->caps.available & ~acer->caps.disabled;
 
 	if (acer->caps.effective & LS_FEAT_FAN_CONTROL) {
-		acer->cpu_fan_control = !!(acer->caps.evidence.fan_read &
+		acer->fan.cpu_control = !!(acer->caps.evidence.fan_read &
 					   BIT(LINUWU_SENSE_FAN_CPU));
-		acer->gpu_fan_control = !!(acer->caps.evidence.fan_read &
+		acer->fan.gpu_control = !!(acer->caps.evidence.fan_read &
 					   BIT(LINUWU_SENSE_FAN_GPU));
 	} else {
-		acer->cpu_fan_control = false;
-		acer->gpu_fan_control = false;
+		acer->fan.cpu_control = false;
+		acer->fan.gpu_control = false;
 	}
 
 	ls_update_capability(acer);
-}
-
-/* Fan Speed */
-static bool acer_turbo_fan_supported(struct acer_wmi *acer)
-{
-	return has_cap(acer, ACER_CAP_TURBO_FAN) &&
-	       (acer->cpu_fan_control || acer->gpu_fan_control);
-}
-
-/*
- * Set one fan mode and verify the resulting EC mode with a readback. The
- * readback is authoritative for the resulting mode. @set_verified is true
- * only when both SET and readback succeed. The caller must hold acer->lock.
- */
-int acer_wmi_set_fan_mode_locked(struct acer_wmi *acer, struct wmi_device *wdev,
-				 enum linuwu_sense_fan fan,
-				 enum linuwu_sense_fan_mode mode,
-				 bool *set_verified)
-{
-	enum linuwu_sense_fan_mode observed_mode;
-	u8 bit = BIT(fan);
-	int set_err;
-	int read_err;
-
-	lockdep_assert_held(&acer->lock);
-
-	if (set_verified)
-		*set_verified = false;
-
-	if (!wdev) {
-		acer->fan_mode_uncertain |= bit;
-		return -ENODEV;
-	}
-
-	set_err = linuwu_sense_fan_set_mode(wdev, fan == LINUWU_SENSE_FAN_CPU,
-					    fan == LINUWU_SENSE_FAN_GPU, mode);
-	read_err = linuwu_sense_fan_get_mode(wdev, fan, &observed_mode);
-
-	if (!read_err && observed_mode == mode) {
-		acer->fan_mode_uncertain &= ~bit;
-		if (!set_err && set_verified)
-			*set_verified = true;
-		if (set_err)
-			dev_dbg(acer->dev,
-				"fan %d SET returned %d, but readback confirmed mode %d\n",
-				fan, set_err, mode);
-		return 0;
-	}
-
-	acer->fan_mode_uncertain |= bit;
-	if (set_err)
-		return set_err;
-	if (read_err)
-		return read_err;
-
-	return -EIO;
-}
-
-/*
- * Set the mode of every controlled fan. The fans are written individually
- * because a single behavior command covering both fans has been observed to
- * report success without changing the mode on some firmware.
- *
- * @written, when non-NULL, receives the bitmap of the channels whose write
- * and readback completed as part of a successful transaction. A rolled-back
- * partial update is not reported as a successful multi-fan operation.
- */
-static int acer_set_turbo_fan_mode_locked(struct acer_wmi *acer, bool turbo,
-					  u8 *written)
-{
-	enum linuwu_sense_fan_mode mode = turbo ? LINUWU_SENSE_FAN_MODE_TURBO :
-						  LINUWU_SENSE_FAN_MODE_AUTO;
-	struct wmi_device *wdev;
-	u8 mask = 0;
-	u8 rollback_mask = 0;
-	enum linuwu_sense_fan_mode previous[2];
-	bool active[2] = {
-		acer->cpu_fan_control,
-		acer->gpu_fan_control,
-	};
-	enum linuwu_sense_fan fan;
-	int index;
-	int err = 0;
-	int ret;
-	int rollback;
-	bool set_verified;
-
-	lockdep_assert_held(&acer->lock);
-
-	if (written)
-		*written = 0;
-
-	if (!acer_turbo_fan_supported(acer))
-		return -EOPNOTSUPP;
-	if (acer->fan_control_stopped)
-		return -ENODEV;
-
-	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
-	if (!wdev) {
-		if (acer->cpu_fan_control)
-			acer->fan_mode_uncertain |= BIT(LINUWU_SENSE_FAN_CPU);
-		if (acer->gpu_fan_control)
-			acer->fan_mode_uncertain |= BIT(LINUWU_SENSE_FAN_GPU);
-		return -ENODEV;
-	}
-
-	/* Read every original state before changing either fan. */
-	for (index = 0; index < ARRAY_SIZE(active); index++) {
-		if (!active[index])
-			continue;
-
-		fan = index == 0 ? LINUWU_SENSE_FAN_CPU : LINUWU_SENSE_FAN_GPU;
-		ret = linuwu_sense_fan_get_mode(wdev, fan, &previous[index]);
-		if (ret) {
-			acer->fan_mode_uncertain |= BIT(fan);
-			return ret;
-		}
-		acer->fan_mode_uncertain &= ~BIT(fan);
-	}
-
-	/* Attempt each channel independently, retaining partial success. */
-	for (index = 0; index < ARRAY_SIZE(active); index++) {
-		if (!active[index])
-			continue;
-
-		fan = index == 0 ? LINUWU_SENSE_FAN_CPU : LINUWU_SENSE_FAN_GPU;
-		ret = acer_wmi_set_fan_mode_locked(acer, wdev, fan, mode,
-						   &set_verified);
-		if (ret) {
-			if (!err)
-				err = ret;
-			/* A failed WMI SET may still have changed the EC state. */
-			rollback_mask |= BIT(fan);
-		} else {
-			if (set_verified)
-				mask |= BIT(fan);
-			rollback_mask |= BIT(fan);
-		}
-	}
-
-	/* A multi-fan request is transactional: undo successful writes on error. */
-	if (err) {
-		for (index = 0; index < ARRAY_SIZE(active); index++) {
-			if (!(rollback_mask & BIT(index)))
-				continue;
-
-			fan = index == 0 ? LINUWU_SENSE_FAN_CPU :
-					   LINUWU_SENSE_FAN_GPU;
-			rollback = acer_wmi_set_fan_mode_locked(
-				acer, wdev, fan, previous[index], NULL);
-			if (rollback && (acer->fan_mode_uncertain & BIT(fan)))
-				dev_warn(
-					acer->dev,
-					"failed to confirm %s fan mode restoration: %d (original error: %d)\n",
-					index == 0 ? "CPU" : "GPU", rollback,
-					err);
-		}
-	}
-
-	if (written && !err)
-		*written = mask;
-
-	return err;
-}
-
-/*
- * Hand every controlled fan back to the firmware. The caller must hold
- * acer->lock.
- */
-static int acer_wmi_restore_fan_mode_locked(struct acer_wmi *acer)
-{
-	struct wmi_device *wdev;
-	int err = 0;
-	int ret;
-
-	lockdep_assert_held(&acer->lock);
-
-	if (!acer_turbo_fan_supported(acer))
-		return 0;
-
-	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
-	if (!wdev) {
-		if (acer->cpu_fan_control)
-			acer->fan_mode_uncertain |= BIT(LINUWU_SENSE_FAN_CPU);
-		if (acer->gpu_fan_control)
-			acer->fan_mode_uncertain |= BIT(LINUWU_SENSE_FAN_GPU);
-		return -ENODEV;
-	}
-
-	/*
-	 * Set the fans individually, matching the pwm_enable write path. A
-	 * single behavior command covering both fans has been observed to
-	 * report success without changing the mode on some firmware.
-	 */
-	if (acer->cpu_fan_control) {
-		ret = acer_wmi_set_fan_mode_locked(acer, wdev,
-						   LINUWU_SENSE_FAN_CPU,
-						   LINUWU_SENSE_FAN_MODE_AUTO,
-						   NULL);
-		if (ret)
-			err = ret;
-	}
-	if (acer->gpu_fan_control) {
-		ret = acer_wmi_set_fan_mode_locked(acer, wdev,
-						   LINUWU_SENSE_FAN_GPU,
-						   LINUWU_SENSE_FAN_MODE_AUTO,
-						   NULL);
-		if (ret && !err)
-			err = ret;
-	}
-
-	return err;
 }
 
 static void acer_wmi_notify(struct wmi_device *wdev,
@@ -1429,41 +1217,41 @@ static ssize_t predator_turbo_mode_show(struct device *dev,
 	bool have_fan = false;
 	int err;
 
-	if (!acer_turbo_fan_supported(acer))
+	if (!linuwu_sense_fan_control_supported(acer))
 		return -EOPNOTSUPP;
 
 	mutex_lock(&acer->lock);
 	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
 	if (!wdev) {
-		if (acer->cpu_fan_control)
-			acer->fan_mode_uncertain |= BIT(LINUWU_SENSE_FAN_CPU);
-		if (acer->gpu_fan_control)
-			acer->fan_mode_uncertain |= BIT(LINUWU_SENSE_FAN_GPU);
+		if (acer->fan.cpu_control)
+			acer->fan.mode_uncertain |= BIT(LINUWU_SENSE_FAN_CPU);
+		if (acer->fan.gpu_control)
+			acer->fan.mode_uncertain |= BIT(LINUWU_SENSE_FAN_GPU);
 		err = -ENODEV;
 		goto out;
 	}
 
-	if (acer->cpu_fan_control) {
+	if (acer->fan.cpu_control) {
 		err = linuwu_sense_fan_get_mode(wdev, LINUWU_SENSE_FAN_CPU,
 						&mode);
 		if (err) {
-			acer->fan_mode_uncertain |= BIT(LINUWU_SENSE_FAN_CPU);
+			acer->fan.mode_uncertain |= BIT(LINUWU_SENSE_FAN_CPU);
 			goto out;
 		}
-		acer->fan_mode_uncertain &= ~BIT(LINUWU_SENSE_FAN_CPU);
+		acer->fan.mode_uncertain &= ~BIT(LINUWU_SENSE_FAN_CPU);
 		have_fan = true;
 		if (mode != LINUWU_SENSE_FAN_MODE_TURBO)
 			enabled = false;
 	}
 
-	if (acer->gpu_fan_control) {
+	if (acer->fan.gpu_control) {
 		err = linuwu_sense_fan_get_mode(wdev, LINUWU_SENSE_FAN_GPU,
 						&mode);
 		if (err) {
-			acer->fan_mode_uncertain |= BIT(LINUWU_SENSE_FAN_GPU);
+			acer->fan.mode_uncertain |= BIT(LINUWU_SENSE_FAN_GPU);
 			goto out;
 		}
-		acer->fan_mode_uncertain &= ~BIT(LINUWU_SENSE_FAN_GPU);
+		acer->fan.mode_uncertain &= ~BIT(LINUWU_SENSE_FAN_GPU);
 		have_fan = true;
 		if (mode != LINUWU_SENSE_FAN_MODE_TURBO)
 			enabled = false;
@@ -1487,7 +1275,7 @@ static ssize_t predator_turbo_mode_store(struct device *dev,
 	u8 val;
 	int err;
 
-	if (!acer_turbo_fan_supported(acer))
+	if (!linuwu_sense_fan_control_supported(acer))
 		return -EOPNOTSUPP;
 
 	if (kstrtou8(buf, 10, &val))
@@ -1496,7 +1284,7 @@ static ssize_t predator_turbo_mode_store(struct device *dev,
 		return -EINVAL;
 
 	mutex_lock(&acer->lock);
-	err = acer_set_turbo_fan_mode_locked(acer, val, &written);
+	err = linuwu_sense_fan_set_turbo_mode_locked(acer, val, &written);
 	if (!err && written) {
 		linuwu_sense_note_write_locked(acer, LS_FEAT_FAN_CONTROL);
 		acer->caps.evidence.fan_write |= written;
@@ -1676,7 +1464,7 @@ static umode_t ls_sense_attr_is_visible(struct acer_wmi *acer,
 		return 0;
 
 	if (attr == &turbo_mode.attr)
-		return acer_turbo_fan_supported(acer) ? attr->mode : 0;
+		return linuwu_sense_fan_control_supported(acer) ? attr->mode : 0;
 	if (attr == &lcd_override.attr)
 		return has_feature(acer, LS_FEAT_LCD_OVERRIDE) ? attr->mode : 0;
 	if (attr == &battery_calibration.attr)
@@ -1803,8 +1591,8 @@ static int acer_platform_probe(struct platform_device *pdev)
 		u8 written = 0;
 
 		mutex_lock(&acer->lock);
-		acer->fan_control_stopped = false;
-		err = acer_set_turbo_fan_mode_locked(acer, false, &written);
+		acer->fan.control_stopped = false;
+		err = linuwu_sense_fan_set_turbo_mode_locked(acer, false, &written);
 		if (!err && written) {
 			acer->caps.evidence.fan_write |= written;
 			linuwu_sense_note_write_locked(acer,
@@ -1917,12 +1705,12 @@ static void acer_platform_remove(struct platform_device *pdev)
 	/*
 	 * Hand the fans back to the firmware before the frontends disappear.
 	 * The hwmon device is devres-managed and stays live until after this
-	 * callback returned, so fan_control_stopped closes the window in which
+	 * callback returned, so fan.control_stopped closes the window in which
 	 * a concurrent hwmon write could enter manual mode again.
 	 */
 	mutex_lock(&acer->lock);
-	err = acer_wmi_restore_fan_mode_locked(acer);
-	acer->fan_control_stopped = true;
+	err = linuwu_sense_fan_restore_mode_locked(acer);
+	acer->fan.control_stopped = true;
 	mutex_unlock(&acer->lock);
 
 	if (err && err != -ENODEV)
@@ -2356,7 +2144,7 @@ static void acer_wmi_wdev_remove(struct wmi_device *wdev)
 	 */
 	mutex_lock(&acer->lock);
 	if (wdev_data->guid == ACER_WMI_GUID_WMID_GAMING)
-		err = acer_wmi_restore_fan_mode_locked(acer);
+		err = linuwu_sense_fan_restore_mode_locked(acer);
 	acer_wmi_endpoint_release(acer, wdev_data->guid, wdev);
 	mutex_unlock(&acer->lock);
 
@@ -2644,7 +2432,7 @@ static void ls_caps_show_one(struct seq_file *m, struct acer_wmi *acer)
 	mutex_lock(&acer->lock);
 	caps = acer->caps;
 	live = ls_endpoints_present(acer);
-	fan_mode_uncertain = acer->fan_mode_uncertain;
+	fan_mode_uncertain = acer->fan.mode_uncertain;
 	mutex_unlock(&acer->lock);
 
 	seq_printf(m, "device: %s\n",

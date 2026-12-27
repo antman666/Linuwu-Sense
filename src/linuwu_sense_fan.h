@@ -4,7 +4,16 @@
 
 #include <linux/types.h>
 
+struct acer_wmi;
 struct wmi_device;
+
+/* Runtime state owned by the Acer fan-control feature. */
+struct linuwu_sense_fan_state {
+	bool cpu_control;
+	bool gpu_control;
+	bool control_stopped;
+	u8 mode_uncertain;
+};
 
 enum linuwu_sense_fan {
 	LINUWU_SENSE_FAN_CPU,
@@ -40,5 +49,19 @@ int linuwu_sense_fan_set_speed(struct wmi_device *wdev,
  */
 int linuwu_sense_fan_get_speed(struct wmi_device *wdev,
 			       enum linuwu_sense_fan fan, u8 *percentage);
+
+/*
+ * Policy and transaction helpers. The caller holds acer->lock throughout.
+ * They resolve the WMI endpoint through the core and retain the per-channel
+ * uncertainty state in struct linuwu_sense_fan_state.
+ */
+bool linuwu_sense_fan_control_supported(const struct acer_wmi *acer);
+int linuwu_sense_fan_set_mode_verified_locked(
+	struct acer_wmi *acer, struct wmi_device *wdev,
+	enum linuwu_sense_fan fan, enum linuwu_sense_fan_mode mode,
+	bool *set_verified);
+int linuwu_sense_fan_set_turbo_mode_locked(struct acer_wmi *acer, bool turbo,
+					   u8 *written);
+int linuwu_sense_fan_restore_mode_locked(struct acer_wmi *acer);
 
 #endif /* LINUWU_SENSE_FAN_H */

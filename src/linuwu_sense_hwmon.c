@@ -55,9 +55,9 @@ static bool acer_wmi_hwmon_pwm_channel_visible(struct acer_wmi *acer,
 		return false;
 
 	if (channel == 0)
-		return acer->cpu_fan_control;
+		return acer->fan.cpu_control;
 
-	return channel == 1 && acer->gpu_fan_control;
+	return channel == 1 && acer->fan.gpu_control;
 }
 
 static umode_t acer_wmi_hwmon_is_visible(const void *data,
@@ -106,7 +106,7 @@ static int acer_wmi_hwmon_pwm_read(struct acer_wmi *acer, int channel,
 
 	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
 	if (!wdev) {
-		acer->fan_mode_uncertain |= BIT(channel);
+		acer->fan.mode_uncertain |= BIT(channel);
 		return -ENODEV;
 	}
 
@@ -122,10 +122,10 @@ static int acer_wmi_hwmon_pwm_read(struct acer_wmi *acer, int channel,
 
 	ret = linuwu_sense_fan_get_mode(wdev, fan, &mode);
 	if (ret) {
-		acer->fan_mode_uncertain |= BIT(channel);
+		acer->fan.mode_uncertain |= BIT(channel);
 		return ret;
 	}
-	acer->fan_mode_uncertain &= ~BIT(channel);
+	acer->fan.mode_uncertain &= ~BIT(channel);
 
 	/*
 	 * The firmware keeps returning the last manual duty in automatic and
@@ -153,17 +153,17 @@ static int acer_wmi_hwmon_pwm_enable_read(struct acer_wmi *acer, int channel,
 
 	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
 	if (!wdev) {
-		acer->fan_mode_uncertain |= BIT(channel);
+		acer->fan.mode_uncertain |= BIT(channel);
 		return -ENODEV;
 	}
 
 	ret = linuwu_sense_fan_get_mode(
 		wdev, acer_wmi_hwmon_channel_to_fan(channel), &mode);
 	if (ret) {
-		acer->fan_mode_uncertain |= BIT(channel);
+		acer->fan.mode_uncertain |= BIT(channel);
 		return ret;
 	}
-	acer->fan_mode_uncertain &= ~BIT(channel);
+	acer->fan.mode_uncertain &= ~BIT(channel);
 
 	switch (mode) {
 	case LINUWU_SENSE_FAN_MODE_TURBO:
@@ -251,16 +251,16 @@ static int acer_wmi_hwmon_pwm_write(struct device *dev,
 
 	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
 	if (!wdev) {
-		acer->fan_mode_uncertain |= BIT(channel);
+		acer->fan.mode_uncertain |= BIT(channel);
 		return -ENODEV;
 	}
 
 	ret = linuwu_sense_fan_get_mode(wdev, fan, &prev_mode);
 	if (ret) {
-		acer->fan_mode_uncertain |= BIT(channel);
+		acer->fan.mode_uncertain |= BIT(channel);
 		return ret;
 	}
-	acer->fan_mode_uncertain &= ~BIT(channel);
+	acer->fan.mode_uncertain &= ~BIT(channel);
 
 	/*
 	 * A duty cycle only takes effect in manual mode. method 16 alone only
@@ -268,14 +268,14 @@ static int acer_wmi_hwmon_pwm_write(struct device *dev,
 	 * mode untouched, so switch to manual first unless it is already set.
 	 */
 	if (prev_mode != LINUWU_SENSE_FAN_MODE_CUSTOM) {
-		ret = acer_wmi_set_fan_mode_locked(
+		ret = linuwu_sense_fan_set_mode_verified_locked(
 			acer, wdev, fan, LINUWU_SENSE_FAN_MODE_CUSTOM, NULL);
 		if (ret) {
 			/* The shared helper verifies both the SET and restoration. */
-			restore = acer_wmi_set_fan_mode_locked(
+			restore = linuwu_sense_fan_set_mode_verified_locked(
 				acer, wdev, fan, prev_mode, NULL);
 			if (restore &&
-			    (acer->fan_mode_uncertain & BIT(channel)))
+			    (acer->fan.mode_uncertain & BIT(channel)))
 				dev_warn(dev,
 					 "fan %d mode restoration could not be confirmed after custom-mode error %d: %d\n",
 					 channel, ret, restore);
@@ -288,10 +288,10 @@ static int acer_wmi_hwmon_pwm_write(struct device *dev,
 		if (prev_mode == LINUWU_SENSE_FAN_MODE_CUSTOM)
 			return ret;
 
-		restore = acer_wmi_set_fan_mode_locked(
+		restore = linuwu_sense_fan_set_mode_verified_locked(
 			acer, wdev, fan, prev_mode, NULL);
 		if (restore &&
-		    (acer->fan_mode_uncertain & BIT(channel)))
+		    (acer->fan.mode_uncertain & BIT(channel)))
 			dev_warn(dev,
 				 "fan %d mode restoration could not be confirmed after pwm error %d: %d\n",
 				 channel, ret, restore);
@@ -302,7 +302,7 @@ static int acer_wmi_hwmon_pwm_write(struct device *dev,
 	/* Method 16 succeeded; learn the Method 17 readback capability. */
 	acer->caps.evidence.fan_write |= BIT(channel);
 	linuwu_sense_note_write_locked(acer, LS_FEAT_FAN_CONTROL);
-	acer->fan_mode_uncertain &= ~BIT(channel);
+	acer->fan.mode_uncertain &= ~BIT(channel);
 	if (!linuwu_sense_fan_get_speed(wdev, fan, &readback)) {
 		acer->caps.evidence.fan_pwm_read |= BIT(channel);
 		if (readback == percent)
@@ -338,11 +338,11 @@ static int acer_wmi_hwmon_pwm_enable_write(struct acer_wmi *acer, int channel,
 
 	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
 	if (!wdev) {
-		acer->fan_mode_uncertain |= BIT(channel);
+		acer->fan.mode_uncertain |= BIT(channel);
 		return -ENODEV;
 	}
 
-	ret = acer_wmi_set_fan_mode_locked(acer, wdev, fan, mode,
+	ret = linuwu_sense_fan_set_mode_verified_locked(acer, wdev, fan, mode,
 					    &set_verified);
 	if (!ret && set_verified) {
 		acer->caps.evidence.fan_write |= BIT(channel);
@@ -369,7 +369,7 @@ static int acer_wmi_hwmon_write(struct device *dev,
 		return -EOPNOTSUPP;
 
 	mutex_lock(&acer->lock);
-	if (acer->fan_control_stopped) {
+	if (acer->fan.control_stopped) {
 		mutex_unlock(&acer->lock);
 		return -ENODEV;
 	}
