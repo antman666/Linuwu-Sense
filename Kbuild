@@ -8,6 +8,7 @@ linuwu_sense-y := \
 	src/linuwu_sense_battery.o \
 	src/linuwu_sense_event.o \
 	src/linuwu_sense_battery_psy.o \
+	src/linuwu_sense_config.o \
 	src/linuwu_sense_fan.o \
 	src/linuwu_sense_feature.o \
 	src/linuwu_sense_gaming.o \

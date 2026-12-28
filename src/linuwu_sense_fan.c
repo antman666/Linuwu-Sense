@@ -62,7 +62,9 @@ static int ls_fan_wmi_set_behavior(struct wmi_device *wdev, u64 behavior)
 
 	result = get_unaligned_le64(output.data);
 
-	/* The return status must be zero for the operation to have succeeded. */
+	/*
+	 * The return status must be zero for the operation to have succeeded.
+	 */
 	if (FIELD_GET(ACER_GAMING_FAN_BEHAVIOR_STATUS_MASK, result))
 		err = -EIO;
 
@@ -297,7 +299,6 @@ out:
 	return err;
 }
 
-
 /*
  * Fan policy and runtime state are private to this backend. Frontends must
  * use the public internal API below rather than resolving WMI endpoints or
@@ -311,8 +312,10 @@ struct linuwu_sense_fan_state {
 
 static u8 ls_fan_bit(enum linuwu_sense_fan fan)
 {
-	return fan < LINUWU_SENSE_FAN_CPU || fan > LINUWU_SENSE_FAN_GPU ? 0 :
-									BIT(fan);
+	if (fan < LINUWU_SENSE_FAN_CPU || fan > LINUWU_SENSE_FAN_GPU)
+		return 0;
+
+	return BIT(fan);
 }
 
 static struct device *ls_fan_device(struct acer_wmi *acer)
@@ -361,7 +364,7 @@ static struct wmi_device *ls_fan_endpoint_locked(struct acer_wmi *acer)
 {
 	lockdep_assert_held(&acer->lock);
 
-	return linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+	return linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 }
 
 static int ls_fan_get_mode_locked(struct acer_wmi *acer,
@@ -501,7 +504,9 @@ static int ls_fan_set_turbo_locked(struct acer_wmi *acer, bool turbo,
 		if (ret) {
 			if (!err)
 				err = ret;
-			/* A failed WMI SET may still have changed the EC state. */
+			/*
+			 * A failed WMI SET may still have changed the EC state.
+			 */
 			rollback_mask |= ls_fan_bit(fan);
 		} else {
 			if (set_verified)
@@ -510,7 +515,9 @@ static int ls_fan_set_turbo_locked(struct acer_wmi *acer, bool turbo,
 		}
 	}
 
-	/* A multi-fan request is transactional: undo partial writes on error. */
+	/*
+	 * A multi-fan request is transactional: undo partial writes on error.
+	 */
 	if (err) {
 		for (index = 0; index < ARRAY_SIZE(active); index++) {
 			if (!(rollback_mask & BIT(index)))
@@ -549,7 +556,9 @@ static int ls_fan_restore_mode_locked(struct acer_wmi *acer)
 	lockdep_assert_held(&acer->lock);
 	channels = acer->fan ? acer->fan->channels : 0;
 
-	/* Restore configured channels even if publication was later disabled. */
+	/*
+	 * Restore configured channels even if publication was later disabled.
+	 */
 	if (!channels)
 		return 0;
 
@@ -689,7 +698,7 @@ int linuwu_sense_fan_get_rpm(struct acer_wmi *acer,
 		return -EOPNOTSUPP;
 
 	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_read_sensor(acer, sensor, &value);
+	err = linuwu_sense_gaming_read_sensor_locked(acer, sensor, &value);
 	mutex_unlock(&acer->lock);
 	if (!err)
 		*rpm = value;
@@ -740,7 +749,8 @@ int linuwu_sense_fan_set_mode(struct acer_wmi *acer,
 	err = ls_fan_set_mode_verified_locked(acer, wdev, fan, mode,
 					      &verified);
 	if (!err && verified)
-		linuwu_sense_feature_note_fan_write_locked(acer, ls_fan_bit(fan));
+		linuwu_sense_feature_note_fan_write_locked(
+			acer, ls_fan_bit(fan));
 out:
 	mutex_unlock(&acer->lock);
 	return err;

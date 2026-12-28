@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef LINUWU_SENSE_FAN_H
-#define LINUWU_SENSE_FAN_H
+#ifndef _LINUWU_SENSE_FAN_H_
+#define _LINUWU_SENSE_FAN_H_
 
 #include <linux/types.h>
 
@@ -60,4 +60,4 @@ int linuwu_sense_fan_shutdown(struct acer_wmi *acer);
 int linuwu_sense_fan_endpoint_remove_locked(struct acer_wmi *acer);
 u8 linuwu_sense_fan_mode_uncertain_locked(struct acer_wmi *acer);
 
-#endif /* LINUWU_SENSE_FAN_H */
+#endif /* _LINUWU_SENSE_FAN_H_ */

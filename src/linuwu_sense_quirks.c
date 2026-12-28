@@ -8,6 +8,7 @@
 #include <linux/dmi.h>
 #include <linux/types.h>
 
+#include "linuwu_sense.h"
 #include "linuwu_sense_quirks.h"
 
 static const struct linuwu_sense_quirks quirk_acer_predator_ph315_53 = {
@@ -183,4 +184,37 @@ const struct linuwu_sense_quirks *linuwu_sense_quirks_match(void)
 		return NULL;
 
 	return entry->driver_data;
+}
+
+bool linuwu_sense_quirks_is_supported(const struct acer_wmi *acer)
+{
+	return acer && acer->quirks;
+}
+
+u32 linuwu_sense_quirks_denied_features(const struct acer_wmi *acer)
+{
+	return acer && acer->quirks ? acer->quirks->deny : 0;
+}
+
+bool linuwu_sense_quirks_has_interface(
+	const struct acer_wmi *acer,
+	enum linuwu_sense_interface interface)
+{
+	const struct linuwu_sense_quirks *quirks;
+
+	if (!acer || !acer->quirks)
+		return false;
+
+	quirks = acer->quirks;
+
+	switch (interface) {
+	case LS_INTERFACE_PREDATOR_SENSE:
+		return quirks->predator_v4;
+	case LS_INTERFACE_NITRO_SENSE:
+		return quirks->nitro_sense;
+	case LS_INTERFACE_NITRO_SENSE_V4:
+		return quirks->nitro_v4;
+	default:
+		return false;
+	}
 }

@@ -16,6 +16,14 @@
  * family (which selects the userspace group and the thermal profile
  * behaviour) and a negative veto for known firmware bugs.
  */
+enum linuwu_sense_interface {
+	LS_INTERFACE_PREDATOR_SENSE,
+	LS_INTERFACE_NITRO_SENSE,
+	LS_INTERFACE_NITRO_SENSE_V4,
+};
+
+struct acer_wmi;
+
 struct linuwu_sense_quirks {
 	u8 predator_v4;
 	u8 nitro_v4;
@@ -35,5 +43,10 @@ struct linuwu_sense_quirks {
  * machine is not a supported Acer Predator/Nitro model.
  */
 const struct linuwu_sense_quirks *linuwu_sense_quirks_match(void);
+bool linuwu_sense_quirks_is_supported(const struct acer_wmi *acer);
+u32 linuwu_sense_quirks_denied_features(const struct acer_wmi *acer);
+bool linuwu_sense_quirks_has_interface(
+	const struct acer_wmi *acer,
+	enum linuwu_sense_interface interface);
 
 #endif /* _LINUWU_SENSE_QUIRKS_H_ */

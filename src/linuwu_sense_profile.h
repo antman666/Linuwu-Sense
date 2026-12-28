@@ -10,6 +10,19 @@
 struct acer_wmi;
 
 /*
+ * Firmware-neutral profile identifiers shared by the profile and Gaming
+ * backends. Linux platform_profile values are translated in profile.c.
+ */
+enum linuwu_sense_thermal_profile {
+	LINUWU_SENSE_THERMAL_PROFILE_LOW_POWER,
+	LINUWU_SENSE_THERMAL_PROFILE_QUIET,
+	LINUWU_SENSE_THERMAL_PROFILE_BALANCED,
+	LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE,
+	LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE,
+	LINUWU_SENSE_THERMAL_PROFILE_COUNT,
+};
+
+/*
  * Register the platform_profile handler and restore the thermal profile
  * selected by the firmware. Must be called from the logical platform device
  * probe without acer->lock held; the function takes the lock itself.

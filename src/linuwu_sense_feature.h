@@ -1,11 +1,24 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef LINUWU_SENSE_FEATURE_H
-#define LINUWU_SENSE_FEATURE_H
+#ifndef _LINUWU_SENSE_FEATURE_H_
+#define _LINUWU_SENSE_FEATURE_H_
 
 #include <linux/bits.h>
 #include <linux/types.h>
 
 struct acer_wmi;
+
+struct linuwu_sense_feature_info {
+	const char *name;
+	u32 bit;
+	unsigned long requires;
+};
+
+unsigned int linuwu_sense_feature_count(void);
+const struct linuwu_sense_feature_info *
+linuwu_sense_feature_get_info(unsigned int index);
+int linuwu_sense_feature_lookup(const char *name, u32 *feature);
+int linuwu_sense_feature_index(u32 feature);
+void linuwu_sense_features_probe(struct acer_wmi *acer);
 
 /* Independently verified hardware features. */
 #define LS_FEAT_FAN_TACH BIT(0)
@@ -29,12 +42,6 @@ enum linuwu_sense_probe_state {
 	LS_PROBE_UNSUPPORTED,
 	LS_PROBE_INCONCLUSIVE,
 	LS_PROBE_DEFERRED,
-};
-
-enum linuwu_sense_interface {
-	LS_INTERFACE_PREDATOR_SENSE,
-	LS_INTERFACE_NITRO_SENSE,
-	LS_INTERFACE_NITRO_SENSE_V4,
 };
 
 /* Probe output and immutable hardware evidence collected during setup. */
@@ -73,8 +80,6 @@ void linuwu_sense_features_exit(struct acer_wmi *acer);
 void linuwu_sense_feature_set_endpoints(struct acer_wmi *acer,
 					unsigned long present,
 					unsigned long required);
-void linuwu_sense_feature_set_endpoints_required(struct acer_wmi *acer,
-						 unsigned long required);
 unsigned long linuwu_sense_feature_endpoints_present(
 	const struct acer_wmi *acer);
 unsigned long linuwu_sense_feature_endpoints_required(
@@ -97,25 +102,16 @@ bool linuwu_sense_feature_keyboard_backlight_readable(
 	const struct acer_wmi *acer);
 u8 linuwu_sense_feature_keyboard_zone_read_mask(
 	const struct acer_wmi *acer);
-bool linuwu_sense_feature_has_interface(const struct acer_wmi *acer,
-					enum linuwu_sense_interface interface);
 
 /*
  * Queries are lockless and return snapshots of manager-owned state. Mutators
  * acquire acer->lock internally, except functions explicitly suffixed with
  * _locked, which require the caller to hold it.
  */
-void linuwu_sense_feature_set_evidence(
-	struct acer_wmi *acer, u32 feature,
-	const struct linuwu_sense_evidence *evidence);
-void linuwu_sense_feature_record_probe(struct acer_wmi *acer, u32 feature,
-				       int err);
-void linuwu_sense_feature_record_denied(struct acer_wmi *acer, u32 feature);
-void linuwu_sense_feature_record_deferred(struct acer_wmi *acer,
-					  u32 feature);
-void linuwu_sense_feature_update_effective(struct acer_wmi *acer);
 void linuwu_sense_feature_publish_failed(struct acer_wmi *acer,
 					 u32 feature, int err);
+void linuwu_sense_feature_note_write(struct acer_wmi *acer,
+					 u32 feature);
 void linuwu_sense_feature_note_write_locked(struct acer_wmi *acer,
 					    u32 feature);
 void linuwu_sense_feature_note_fan_write_locked(struct acer_wmi *acer,
@@ -126,4 +122,4 @@ void linuwu_sense_feature_snapshot_locked(
 	struct acer_wmi *acer,
 	struct linuwu_sense_feature_snapshot *snapshot);
 
-#endif /* LINUWU_SENSE_FEATURE_H */
+#endif /* _LINUWU_SENSE_FEATURE_H_ */

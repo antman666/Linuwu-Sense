@@ -62,11 +62,8 @@ static int acer_battery_ext_get_property(struct power_supply *psy,
 	if (psp != POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD)
 		return -EINVAL;
 
-	mutex_lock(&acer->lock);
 	ret = linuwu_sense_battery_get_mode(
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_BATTERY),
-		LINUWU_SENSE_BATTERY_MODE_HEALTH, &enabled);
-	mutex_unlock(&acer->lock);
+		acer, LINUWU_SENSE_BATTERY_MODE_HEALTH, &enabled);
 	if (ret)
 		return ret;
 
@@ -98,13 +95,10 @@ static int acer_battery_ext_set_property(struct power_supply *psy,
 	 */
 	status = val->intval > 90 ? 0 : 1;
 
-	mutex_lock(&acer->lock);
 	ret = linuwu_sense_battery_set_mode(
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_BATTERY),
-		LINUWU_SENSE_BATTERY_MODE_HEALTH, status);
+		acer, LINUWU_SENSE_BATTERY_MODE_HEALTH, status);
 	if (!ret)
-		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_BATTERY_HEALTH);
-	mutex_unlock(&acer->lock);
+		linuwu_sense_feature_note_write(acer, LS_FEAT_BATTERY_HEALTH);
 
 	if (!ret)
 		power_supply_changed(psy);

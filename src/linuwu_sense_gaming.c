@@ -3,10 +3,8 @@
  *  Predator Gaming WMI protocol access for the Acer WMI Laptop Extras driver.
  *
  *  This module implements the hardware commands of the Predator Gaming WMI
- *  interface, the Predator/Nitro sensor readings of its "get system info"
- *  command and the semantic APGE system function operations. The APGE wire
- *  protocol itself is implemented in linuwu_sense_apge.c. This module only
- *  exposes semantic operations to the rest of the driver.
+ *  interface and the Predator/Nitro sensor readings of its "get system info"
+ *  command. APGE system functions are implemented by linuwu_sense_apge.c.
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -14,6 +12,8 @@
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/kernel.h>
+#include <linux/lockdep.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -21,7 +21,6 @@
 #include <linux/wmi.h>
 
 #include "linuwu_sense.h"
-#include "linuwu_sense_apge.h"
 #include "linuwu_sense_gaming.h"
 
 /*
@@ -32,76 +31,6 @@
 #define ACER_WMID_GET_GAMING_SYS_INFO_METHODID 5
 #define ACER_WMID_SET_GAMING_MISC_SETTING_METHODID 22
 #define ACER_WMID_GET_GAMING_MISC_SETTING_METHODID 23
-
-static int linuwu_sense_gaming_set_app_status(
-	struct acer_wmi *acer, u8 app_status, u8 app_mask,
-	struct linuwu_sense_apge_function_result *result)
-{
-	struct linuwu_sense_apge_app_status input = {
-		.function_num = 0x1,
-		.commun_devices = 0xFFFF,
-		.devices = 0xFFFF,
-		.app_status = app_status,
-		.app_mask = app_mask,
-	};
-
-	return linuwu_sense_apge_set_app_status(
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE),
-		&input, result);
-}
-
-int linuwu_sense_gaming_enable_ec_raw(struct acer_wmi *acer)
-{
-	struct linuwu_sense_apge_function_result result;
-	int err;
-
-	/* Launch Manager deactivated */
-	err = linuwu_sense_gaming_set_app_status(acer, 0x00, 0x01, &result);
-	if (err)
-		return err;
-
-	if (result.error_code || result.ec_return_value)
-		pr_warn("Enabling EC raw mode failed: 0x%x - 0x%x\n",
-			result.error_code, result.ec_return_value);
-	else
-		linuwu_sense_pr_dbg("Enabled EC raw mode\n");
-
-	return 0;
-}
-
-int linuwu_sense_gaming_enable_launch_manager(struct acer_wmi *acer)
-{
-	struct linuwu_sense_apge_function_result result;
-	int err;
-
-	/* Launch Manager Active */
-	err = linuwu_sense_gaming_set_app_status(acer, 0x01, 0x01, &result);
-	if (err)
-		return err;
-
-	if (result.error_code || result.ec_return_value)
-		pr_warn("Enabling Launch Manager failed: 0x%x - 0x%x\n",
-			result.error_code, result.ec_return_value);
-
-	return 0;
-}
-
-int linuwu_sense_gaming_enable_rf_button(struct acer_wmi *acer)
-{
-	struct linuwu_sense_apge_function_result result;
-	int err;
-
-	/* RF Button Active */
-	err = linuwu_sense_gaming_set_app_status(acer, 0x10, 0x10, &result);
-	if (err)
-		return err;
-
-	if (result.error_code || result.ec_return_value)
-		pr_warn("Enabling RF Button failed: 0x%x - 0x%x\n",
-			result.error_code, result.ec_return_value);
-
-	return 0;
-}
 
 /*
  * Command values of the "get system info" method
@@ -153,11 +82,11 @@ static int linuwu_sense_gaming_decode_result(const struct wmi_buffer *output,
 	return 0;
 }
 
-static int linuwu_sense_gaming_get_sys_info(struct acer_wmi *acer, u32 command,
-					    u64 *out)
+static int linuwu_sense_gaming_get_sys_info_locked(
+	struct acer_wmi *acer, u32 command, u64 *out)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u64 input_value = command;
 	struct wmi_buffer input = {
 		.length = sizeof(input_value),
@@ -167,6 +96,7 @@ static int linuwu_sense_gaming_get_sys_info(struct acer_wmi *acer, u32 command,
 	u64 result;
 	int err;
 
+	lockdep_assert_held(&acer->lock);
 	if (!wdev)
 		return -ENODEV;
 
@@ -193,12 +123,15 @@ out:
 	return err;
 }
 
-int linuwu_sense_gaming_get_power_source(struct acer_wmi *acer, bool *on_ac)
+int linuwu_sense_gaming_get_power_source_locked(struct acer_wmi *acer,
+						 bool *on_ac)
 {
 	u64 status;
 	int err;
 
-	err = linuwu_sense_gaming_get_sys_info(
+	lockdep_assert_held(&acer->lock);
+
+	err = linuwu_sense_gaming_get_sys_info_locked(
 		acer, ACER_WMID_CMD_GET_PREDATOR_V4_BAT_STATUS, &status);
 	if (err)
 		return err;
@@ -208,13 +141,15 @@ int linuwu_sense_gaming_get_power_source(struct acer_wmi *acer, bool *on_ac)
 	return 0;
 }
 
-int linuwu_sense_gaming_get_supported_sensors(struct acer_wmi *acer,
-					      u64 *sensors)
+static int linuwu_sense_gaming_get_supported_sensors_locked(
+	struct acer_wmi *acer, u64 *sensors)
 {
 	u64 result;
 	int err;
 
-	err = linuwu_sense_gaming_get_sys_info(
+	lockdep_assert_held(&acer->lock);
+
+	err = linuwu_sense_gaming_get_sys_info_locked(
 		acer, ACER_WMID_CMD_GET_PREDATOR_V4_SUPPORTED_SENSORS, &result);
 	if (err)
 		return err;
@@ -232,7 +167,7 @@ bool linuwu_sense_gaming_sensor_is_supported(
 	return sensors & BIT(sensor - 1);
 }
 
-int linuwu_sense_gaming_read_sensor(struct acer_wmi *acer,
+int linuwu_sense_gaming_read_sensor_locked(struct acer_wmi *acer,
 				    enum linuwu_sense_gaming_sensor sensor,
 				    long *value)
 {
@@ -240,9 +175,11 @@ int linuwu_sense_gaming_read_sensor(struct acer_wmi *acer,
 	u64 result;
 	int err;
 
+	lockdep_assert_held(&acer->lock);
+
 	command |= FIELD_PREP(ACER_PREDATOR_V4_SENSOR_INDEX_BIT_MASK, sensor);
 
-	err = linuwu_sense_gaming_get_sys_info(acer, command, &result);
+	err = linuwu_sense_gaming_get_sys_info_locked(acer, command, &result);
 	if (err)
 		return err;
 
@@ -255,7 +192,7 @@ static int linuwu_sense_gaming_set_misc_setting(struct acer_wmi *acer,
 						u8 setting, u8 value)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u64 input_value = 0;
 	struct wmi_buffer input = {
 		.length = sizeof(input_value),
@@ -265,6 +202,7 @@ static int linuwu_sense_gaming_set_misc_setting(struct acer_wmi *acer,
 	u64 result;
 	int err;
 
+	lockdep_assert_held(&acer->lock);
 	if (!wdev)
 		return -ENODEV;
 
@@ -294,7 +232,7 @@ static int linuwu_sense_gaming_get_misc_setting(struct acer_wmi *acer,
 						u8 setting, u8 *value)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u32 input_value = 0;
 	struct wmi_buffer input = {
 		.length = sizeof(input_value),
@@ -304,6 +242,7 @@ static int linuwu_sense_gaming_get_misc_setting(struct acer_wmi *acer,
 	u64 result;
 	int err;
 
+	lockdep_assert_held(&acer->lock);
 	if (!wdev)
 		return -ENODEV;
 
@@ -396,11 +335,13 @@ static int linuwu_sense_gaming_profile_from_acer(
 	return 0;
 }
 
-int linuwu_sense_gaming_get_thermal_profile(
+int linuwu_sense_gaming_get_thermal_profile_locked(
 	struct acer_wmi *acer, enum linuwu_sense_thermal_profile *profile)
 {
 	u8 acer_profile;
 	int err;
+
+	lockdep_assert_held(&acer->lock);
 
 	err = linuwu_sense_gaming_get_misc_setting(
 		acer, ACER_WMID_MISC_SETTING_PLATFORM_PROFILE, &acer_profile);
@@ -410,11 +351,13 @@ int linuwu_sense_gaming_get_thermal_profile(
 	return linuwu_sense_gaming_profile_from_acer(acer_profile, profile);
 }
 
-int linuwu_sense_gaming_set_thermal_profile(
+int linuwu_sense_gaming_set_thermal_profile_locked(
 	struct acer_wmi *acer, enum linuwu_sense_thermal_profile profile)
 {
 	u8 acer_profile;
 	int err;
+
+	lockdep_assert_held(&acer->lock);
 
 	err = linuwu_sense_gaming_profile_to_acer(profile, &acer_profile);
 	if (err)
@@ -424,11 +367,13 @@ int linuwu_sense_gaming_set_thermal_profile(
 		acer, ACER_WMID_MISC_SETTING_PLATFORM_PROFILE, acer_profile);
 }
 
-int linuwu_sense_gaming_get_supported_thermal_profiles(struct acer_wmi *acer,
-						       unsigned long *choices)
+int linuwu_sense_gaming_get_supported_thermal_profiles_locked(
+	struct acer_wmi *acer, unsigned long *choices)
 {
 	u8 supported = 0;
 	int err;
+
+	lockdep_assert_held(&acer->lock);
 
 	/* The firmware bitmap is returned as a single byte */
 	err = linuwu_sense_gaming_get_misc_setting(
@@ -443,17 +388,19 @@ int linuwu_sense_gaming_get_supported_thermal_profiles(struct acer_wmi *acer,
 	if (supported & BIT(ACER_PREDATOR_V4_THERMAL_PROFILE_BALANCED))
 		set_bit(LINUWU_SENSE_THERMAL_PROFILE_BALANCED, choices);
 	if (supported & BIT(ACER_PREDATOR_V4_THERMAL_PROFILE_PERFORMANCE))
-		set_bit(LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE, choices);
+		set_bit(LINUWU_SENSE_THERMAL_PROFILE_BALANCED_PERFORMANCE,
+			choices);
 	if (supported & BIT(ACER_PREDATOR_V4_THERMAL_PROFILE_TURBO))
 		set_bit(LINUWU_SENSE_THERMAL_PROFILE_PERFORMANCE, choices);
 
 	return 0;
 }
 
-int linuwu_sense_gaming_get_lcd_override(struct acer_wmi *acer, int *state)
+static int linuwu_sense_gaming_get_lcd_override_locked(struct acer_wmi *acer,
+						 int *state)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u64 input_value = 0x00;
 	struct wmi_buffer input = {
 		.length = sizeof(input_value),
@@ -462,6 +409,8 @@ int linuwu_sense_gaming_get_lcd_override(struct acer_wmi *acer, int *state)
 	struct wmi_buffer output = {};
 	u64 result;
 	int err;
+
+	lockdep_assert_held(&acer->lock);
 
 	if (!wdev)
 		return -ENODEV;
@@ -488,10 +437,11 @@ out:
 	return err;
 }
 
-int linuwu_sense_gaming_set_lcd_override(struct acer_wmi *acer, bool enable)
+static int linuwu_sense_gaming_set_lcd_override_locked(struct acer_wmi *acer,
+						 bool enable)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u64 input_value = enable ? 0x1000000000010 : 0x10;
 	struct wmi_buffer input = {
 		.length = sizeof(input_value),
@@ -500,6 +450,8 @@ int linuwu_sense_gaming_set_lcd_override(struct acer_wmi *acer, bool enable)
 	struct wmi_buffer output = {};
 	u64 result;
 	int err;
+
+	lockdep_assert_held(&acer->lock);
 
 	if (!wdev)
 		return -ENODEV;
@@ -526,58 +478,11 @@ out:
 	return err;
 }
 
-int linuwu_sense_gaming_get_backlight_timeout(struct acer_wmi *acer, int *state)
+static int linuwu_sense_gaming_get_boot_animation_sound_locked(
+	struct acer_wmi *acer, int *state)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE);
-	u64 result;
-	int err;
-
-	if (!wdev)
-		return -ENODEV;
-
-	err = linuwu_sense_apge_get_function(wdev, 0x88401, &result);
-	if (err) {
-		linuwu_sense_pr_dbg("Error getting backlight_timeout status: %d\n", err);
-		return err;
-	}
-
-	linuwu_sense_pr_dbg("backlight_timeout get status: %llu\n", result);
-	*state = result == 0x1E0000080000 ? 1 : result == 0x80000 ? 0 : -1;
-	return 0;
-}
-
-int linuwu_sense_gaming_set_backlight_timeout(struct acer_wmi *acer,
-					      bool enable)
-{
-	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE);
-	u64 result;
-	int err;
-
-	if (!wdev)
-		return -ENODEV;
-
-	linuwu_sense_pr_dbg("backlight_timeout set value: %d\n", enable);
-	err = linuwu_sense_apge_set_function_value(
-		wdev, enable ? 0x1E0000088402 : 0x88402, &result);
-	if (err) {
-		pr_err("Error setting backlight_timeout status: %d\n", err);
-		return err;
-	}
-
-	linuwu_sense_pr_dbg("backlight_timeout set status: %llu\n", result);
-	if (result)
-		return -EIO;
-
-	return 0;
-}
-
-int linuwu_sense_gaming_get_boot_animation_sound(struct acer_wmi *acer,
-						 int *state)
-{
-	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u64 input_value = 0;
 	struct wmi_buffer input = {
 		.length = sizeof(input_value),
@@ -586,6 +491,8 @@ int linuwu_sense_gaming_get_boot_animation_sound(struct acer_wmi *acer,
 	struct wmi_buffer output = {};
 	u64 result;
 	int err;
+
+	lockdep_assert_held(&acer->lock);
 
 	if (!wdev)
 		return -ENODEV;
@@ -614,10 +521,151 @@ out:
 	return err;
 }
 
-int linuwu_sense_gaming_set_boot_animation_sound(struct acer_wmi *acer,
-						 bool enable)
+static int linuwu_sense_gaming_set_boot_animation_sound_locked(
+	struct acer_wmi *acer, bool enable)
 {
+	lockdep_assert_held(&acer->lock);
 	linuwu_sense_pr_dbg("boot_animation_sound set value: %d\n", enable);
 	return linuwu_sense_gaming_set_misc_setting(
 		acer, ACER_WMID_MISC_SETTING_BOOT_ANIMATION_SOUND, enable);
+}
+
+int linuwu_sense_gaming_get_power_source(struct acer_wmi *acer, bool *on_ac)
+{
+	int err;
+
+	if (!acer || !on_ac)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_get_power_source_locked(acer, on_ac);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_get_supported_sensors(struct acer_wmi *acer,
+					      u64 *sensors)
+{
+	int err;
+
+	if (!acer || !sensors)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_get_supported_sensors_locked(acer, sensors);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_read_sensor(struct acer_wmi *acer,
+				    enum linuwu_sense_gaming_sensor sensor,
+				    long *value)
+{
+	int err;
+
+	if (!acer || !value)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_read_sensor_locked(acer, sensor, value);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_get_thermal_profile(
+	struct acer_wmi *acer, enum linuwu_sense_thermal_profile *profile)
+{
+	int err;
+
+	if (!acer || !profile)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_get_thermal_profile_locked(acer, profile);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_set_thermal_profile(
+	struct acer_wmi *acer, enum linuwu_sense_thermal_profile profile)
+{
+	int err;
+
+	if (!acer)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_set_thermal_profile_locked(acer, profile);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_get_supported_thermal_profiles(
+	struct acer_wmi *acer, unsigned long *choices)
+{
+	int err;
+
+	if (!acer || !choices)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_get_supported_thermal_profiles_locked(
+		acer, choices);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_get_lcd_override(struct acer_wmi *acer, int *state)
+{
+	int err;
+
+	if (!acer || !state)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_get_lcd_override_locked(acer, state);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_set_lcd_override(struct acer_wmi *acer, bool enable)
+{
+	int err;
+
+	if (!acer)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_set_lcd_override_locked(acer, enable);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_get_boot_animation_sound(struct acer_wmi *acer,
+						 int *state)
+{
+	int err;
+
+	if (!acer || !state)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_get_boot_animation_sound_locked(acer, state);
+	mutex_unlock(&acer->lock);
+	return err;
+}
+
+int linuwu_sense_gaming_set_boot_animation_sound(struct acer_wmi *acer,
+						 bool enable)
+{
+	int err;
+
+	if (!acer)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	err = linuwu_sense_gaming_set_boot_animation_sound_locked(acer,
+								  enable);
+	mutex_unlock(&acer->lock);
+	return err;
 }

@@ -17,7 +17,6 @@
 #include <linux/dmi.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
-#include <linux/kstrtox.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
@@ -29,8 +28,10 @@
 #include <linux/wmi.h>
 
 #include "linuwu_sense.h"
+#include "linuwu_sense_apge.h"
 #include "linuwu_sense_battery.h"
 #include "linuwu_sense_battery_psy.h"
+#include "linuwu_sense_config.h"
 #include "linuwu_sense_event.h"
 #include "linuwu_sense_fan.h"
 #include "linuwu_sense_feature.h"
@@ -39,8 +40,8 @@
 #include "linuwu_sense_input.h"
 #include "linuwu_sense_keyboard.h"
 #include "linuwu_sense_profile.h"
-#include "linuwu_sense_sysfs.h"
 #include "linuwu_sense_quirks.h"
+#include "linuwu_sense_sysfs.h"
 
 MODULE_AUTHOR("Carlos Corbacho");
 MODULE_DESCRIPTION("Acer Laptop WMI Extras Driver");
@@ -58,19 +59,6 @@ MODULE_LICENSE("GPL");
  */
 #define ACERWMID_EVENT_GUID "676AA15E-6A47-4D9F-A2CC-1E6D18D14026"
 
-static bool ec_raw_mode;
-
-module_param(ec_raw_mode, bool, 0444);
-MODULE_PARM_DESC(ec_raw_mode, "Enable EC raw mode");
-
-/*
- * Verbose logging is opt-in. It only raises the existing driver detail lines
- * from dev_dbg() to dev_info(), it never changes the effective feature set.
- */
-static bool linuwu_sense_test_mode;
-module_param_named(test_mode, linuwu_sense_test_mode, bool, 0644);
-MODULE_PARM_DESC(test_mode, "Enable verbose driver logging (default: 0)");
-
 void linuwu_sense_dbg(struct device *dev, const char *fmt, ...)
 {
 	struct va_format vaf;
@@ -80,7 +68,7 @@ void linuwu_sense_dbg(struct device *dev, const char *fmt, ...)
 	vaf.fmt = fmt;
 	vaf.va = &args;
 
-	if (linuwu_sense_test_mode)
+	if (linuwu_sense_config_test_mode())
 		dev_info(dev, "%pV", &vaf);
 	else
 		dev_dbg(dev, "%pV", &vaf);
@@ -97,7 +85,7 @@ void linuwu_sense_pr_dbg(const char *fmt, ...)
 	vaf.fmt = fmt;
 	vaf.va = &args;
 
-	if (linuwu_sense_test_mode)
+	if (linuwu_sense_config_test_mode())
 		pr_info("%pV", &vaf);
 	else
 		pr_debug("%pV", &vaf);
@@ -131,375 +119,6 @@ static bool acer_wmi_shutting_down;
 static const struct linuwu_sense_quirks *acer_wmi_quirks;
 
 /*
- * Static feature configuration. Both containers are load time only; the
- * kernel never reads or writes a file for them.
- */
-static char feature_param[512];
-static char options_param[512];
-static struct linuwu_sense_config linuwu_sense_config;
-
-struct linuwu_sense_feature_desc {
-	const char *name;
-	u32 bit;
-	/*
-	 * Bitmap of the WMI endpoints this feature needs. A feature whose
-	 * endpoints are not all present is not usable and must not be
-	 * published; the dependency is declared here instead of being
-	 * discovered through the endpoint lookups of the implementation.
-	 */
-	unsigned long requires;
-
-	/*
-	 * Collect the evidence that decides whether the feature is available.
-	 * The callback must be side effect free on the firmware: it may read
-	 * state, but it must not change it. A zero return value with a valid
-	 * payload means available; -EOPNOTSUPP means the firmware definitely
-	 * does not implement the feature; any other error is inconclusive.
-	 */
-	int (*verify)(struct acer_wmi *acer, struct linuwu_sense_evidence *ev);
-};
-
-#define LS_EP(guid) BIT(guid)
-
-static int ls_probe_fan_tach(struct acer_wmi *acer,
-			     struct linuwu_sense_evidence *ev);
-static int ls_probe_fan_control(struct acer_wmi *acer,
-				struct linuwu_sense_evidence *ev);
-static int ls_probe_thermal_profile(struct acer_wmi *acer,
-				    struct linuwu_sense_evidence *ev);
-static int ls_probe_keyboard_4zone(struct acer_wmi *acer,
-				   struct linuwu_sense_evidence *ev);
-static int ls_probe_battery_health(struct acer_wmi *acer,
-				   struct linuwu_sense_evidence *ev);
-static int ls_probe_battery_calibration(struct acer_wmi *acer,
-					struct linuwu_sense_evidence *ev);
-static int ls_probe_usb_charging(struct acer_wmi *acer,
-				 struct linuwu_sense_evidence *ev);
-static int ls_probe_backlight_timeout(struct acer_wmi *acer,
-				      struct linuwu_sense_evidence *ev);
-static int ls_probe_boot_animation(struct acer_wmi *acer,
-				   struct linuwu_sense_evidence *ev);
-static int ls_probe_lcd_override(struct acer_wmi *acer,
-				 struct linuwu_sense_evidence *ev);
-
-static const struct linuwu_sense_feature_desc linuwu_sense_features[] = {
-	{
-		.name = "fan_tach",
-		.bit = LS_FEAT_FAN_TACH,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_GAMING),
-		.verify = ls_probe_fan_tach,
-	},
-	{
-		.name = "fan_control",
-		.bit = LS_FEAT_FAN_CONTROL,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_GAMING),
-		.verify = ls_probe_fan_control,
-	},
-	{
-		.name = "thermal_profile",
-		.bit = LS_FEAT_THERMAL_PROFILE,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_GAMING),
-		.verify = ls_probe_thermal_profile,
-	},
-	{
-		.name = "keyboard_4zone",
-		.bit = LS_FEAT_KEYBOARD_4ZONE,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_GAMING),
-		.verify = ls_probe_keyboard_4zone,
-	},
-	{
-		.name = "battery_health",
-		.bit = LS_FEAT_BATTERY_HEALTH,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_BATTERY),
-		.verify = ls_probe_battery_health,
-	},
-	{
-		.name = "battery_calibration",
-		.bit = LS_FEAT_BATTERY_CALIBRATION,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_BATTERY),
-		.verify = ls_probe_battery_calibration,
-	},
-	{
-		.name = "usb_charging",
-		.bit = LS_FEAT_USB_CHARGING,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_APGE),
-		.verify = ls_probe_usb_charging,
-	},
-	{
-		.name = "backlight_timeout",
-		.bit = LS_FEAT_BACKLIGHT_TIMEOUT,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_APGE),
-		.verify = ls_probe_backlight_timeout,
-	},
-	{
-		.name = "boot_animation",
-		.bit = LS_FEAT_BOOT_ANIMATION,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_GAMING),
-		.verify = ls_probe_boot_animation,
-	},
-	{
-		.name = "lcd_override",
-		.bit = LS_FEAT_LCD_OVERRIDE,
-		.requires = LS_EP(ACER_WMI_GUID_WMID_GAMING),
-		.verify = ls_probe_lcd_override,
-	},
-};
-
-static const struct linuwu_sense_feature_desc *
-ls_feature_by_name(const char *name)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(linuwu_sense_features); i++)
-		if (!strcmp(name, linuwu_sense_features[i].name))
-			return &linuwu_sense_features[i];
-
-	return NULL;
-}
-
-static int ls_feature_index(u32 bit)
-{
-	return __ffs(bit);
-}
-
-static unsigned long ls_required_endpoints(u32 requested)
-{
-	unsigned long required = 0;
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(linuwu_sense_features); i++)
-		if (requested & linuwu_sense_features[i].bit)
-			required |= linuwu_sense_features[i].requires;
-
-	return required;
-}
-
-static int ls_param_store(char *dst, size_t size, const char *val,
-			  const char *name)
-{
-	size_t len;
-
-	if (!val) {
-		pr_warn("%s= without a value, using defaults\n", name);
-		dst[0] = '\0';
-		return 0;
-	}
-
-	len = strlen(val);
-	if (len >= size) {
-		pr_warn("%s= value truncated to %zu bytes\n", name, size - 1);
-		len = size - 1;
-	}
-
-	memcpy(dst, val, len);
-	dst[len] = '\0';
-
-	return 0;
-}
-
-static int feature_param_set(const char *val, const struct kernel_param *kp)
-{
-	return ls_param_store(feature_param, sizeof(feature_param), val,
-			      "feature");
-}
-
-static int feature_param_get(char *buffer, const struct kernel_param *kp)
-{
-	return sysfs_emit(buffer, "%s\n", feature_param);
-}
-
-static const struct kernel_param_ops feature_param_ops = {
-	.flags = KERNEL_PARAM_OPS_FL_NOARG,
-	.set = feature_param_set,
-	.get = feature_param_get,
-};
-
-module_param_cb(feature, &feature_param_ops, NULL, 0444);
-MODULE_PARM_DESC(feature, "Feature opt-out: <feature>.enable=0,...");
-
-static int options_param_set(const char *val, const struct kernel_param *kp)
-{
-	return ls_param_store(options_param, sizeof(options_param), val,
-			      "options");
-}
-
-static int options_param_get(char *buffer, const struct kernel_param *kp)
-{
-	return sysfs_emit(buffer, "%s\n", options_param);
-}
-
-static const struct kernel_param_ops options_param_ops = {
-	.flags = KERNEL_PARAM_OPS_FL_NOARG,
-	.set = options_param_set,
-	.get = options_param_get,
-};
-
-module_param_cb(options, &options_param_ops, NULL, 0444);
-MODULE_PARM_DESC(options, "Feature options: <feature>.<option>=<value>,...");
-
-static int ls_parse_rgb(const char *value, u32 *rgb)
-{
-	u32 val;
-
-	if (kstrtou32(value, 16, &val) || val > 0xffffff)
-		return -EINVAL;
-
-	*rgb = val;
-	return 0;
-}
-
-/*
- * feature= is an opt-out: <feature>.enable=0 excludes a feature from
- * verification and publication, while .enable=1 (or no token at all) leaves
- * the decision to the hardware evidence. There is no model boundary and no
- * historical default set.
- */
-static void ls_parse_feature_param(void)
-{
-	char buf[sizeof(feature_param)];
-	char *token, *next, *eq, *dot;
-	const struct linuwu_sense_feature_desc *feature;
-	u8 enable;
-
-	strscpy(buf, feature_param, sizeof(buf));
-	next = buf;
-
-	for (token = strsep(&next, ","); token; token = strsep(&next, ",")) {
-		token = strim(token);
-		if (!*token)
-			continue;
-
-		eq = strchr(token, '=');
-		if (!eq) {
-			pr_warn("feature: '%s' has no value, ignored\n", token);
-			continue;
-		}
-		*eq++ = '\0';
-		token = strim(token);
-		eq = strim(eq);
-
-		dot = strrchr(token, '.');
-		if (!dot || strcmp(dot, ".enable")) {
-			pr_warn("feature: '%s' ignored, only <feature>.enable is accepted\n",
-				token);
-			continue;
-		}
-		*dot = '\0';
-
-		feature = ls_feature_by_name(token);
-		if (!feature) {
-			pr_warn("feature: unknown feature '%s', ignored\n",
-				token);
-			continue;
-		}
-
-		if (kstrtou8(eq, 10, &enable) || enable > 1) {
-			pr_warn("feature: invalid enable value for '%s', ignored\n",
-				token);
-			continue;
-		}
-
-		if (enable)
-			linuwu_sense_config.disabled &= ~feature->bit;
-		else
-			linuwu_sense_config.disabled |= feature->bit;
-	}
-}
-
-static void ls_parse_options_param(void)
-{
-	char buf[sizeof(options_param)];
-	char *token, *next, *eq, *dot;
-	const struct linuwu_sense_feature_desc *feature;
-	u32 rgb;
-	int zone;
-
-	strscpy(buf, options_param, sizeof(buf));
-	next = buf;
-
-	for (token = strsep(&next, ","); token; token = strsep(&next, ",")) {
-		token = strim(token);
-		if (!*token)
-			continue;
-
-		eq = strchr(token, '=');
-		if (!eq) {
-			pr_warn("options: '%s' has no value, ignored\n", token);
-			continue;
-		}
-		*eq++ = '\0';
-		token = strim(token);
-		eq = strim(eq);
-
-		dot = strrchr(token, '.');
-		if (!dot) {
-			pr_warn("options: '%s' is not <feature>.<option>, ignored\n",
-				token);
-			continue;
-		}
-		*dot++ = '\0';
-
-		feature = ls_feature_by_name(token);
-		if (!feature) {
-			pr_warn("options: unknown feature '%s', ignored\n",
-				token);
-			continue;
-		}
-
-		if (!strcmp(dot, "enable")) {
-			pr_warn("options: '%s.enable' belongs in feature=, ignored\n",
-				token);
-			continue;
-		}
-
-		if (linuwu_sense_config.disabled & feature->bit) {
-			pr_warn("options: '%s.%s' ignored, feature is disabled\n",
-				token, dot);
-			continue;
-		}
-
-		if (feature->bit == LS_FEAT_KEYBOARD_4ZONE) {
-			if (!strcmp(dot, "firstzone"))
-				zone = 0;
-			else if (!strcmp(dot, "secondzone"))
-				zone = 1;
-			else if (!strcmp(dot, "thirdzone"))
-				zone = 2;
-			else if (!strcmp(dot, "fourthzone"))
-				zone = 3;
-			else {
-				pr_warn("options: unknown keyboard_4zone option '%s', ignored\n",
-					dot);
-				continue;
-			}
-
-			if (ls_parse_rgb(eq, &rgb)) {
-				pr_warn("options: invalid colour for keyboard_4zone.%s, ignored\n",
-					dot);
-				continue;
-			}
-
-			linuwu_sense_config.keyboard.valid[zone] = true;
-			linuwu_sense_config.keyboard.rgb[zone] = rgb;
-			continue;
-		}
-
-		pr_warn("options: unknown option '%s' for feature '%s', ignored\n",
-			dot, token);
-	}
-}
-
-static int linuwu_sense_config_init(void)
-{
-	memset(&linuwu_sense_config, 0, sizeof(linuwu_sense_config));
-
-	ls_parse_feature_param();
-	ls_parse_options_param();
-
-	return 0;
-}
-
-/*
  * A frontend failed to register. The hardware verification remains available
  * for diagnostics, while the feature manager removes it from the published
  * interface set.
@@ -513,12 +132,30 @@ static void ls_publish_failed(struct acer_wmi *acer, u32 feature, int err)
  * Resolve the WMI device that claimed @guid. See linuwu_sense.h for the
  * locking contract.
  */
-struct wmi_device *linuwu_sense_endpoint_get(struct acer_wmi *acer,
-					     enum acer_wmi_guid guid)
+struct wmi_device *linuwu_sense_endpoint_get_locked(struct acer_wmi *acer,
+						     enum acer_wmi_guid guid)
 {
+	if (WARN_ON_ONCE(!acer || (unsigned int)guid >= ACER_WMI_GUID_COUNT))
+		return NULL;
+
 	lockdep_assert_held(&acer->lock);
 
 	return acer->wdevs[guid];
+}
+
+bool linuwu_sense_endpoint_is_available(struct acer_wmi *acer,
+					enum acer_wmi_guid guid)
+{
+	bool available;
+
+	if (!acer || (unsigned int)guid >= ACER_WMI_GUID_COUNT)
+		return false;
+
+	mutex_lock(&acer->lock);
+	available = !!acer->wdevs[guid];
+	mutex_unlock(&acer->lock);
+
+	return available;
 }
 
 /*
@@ -534,7 +171,7 @@ static unsigned long ls_endpoints_present(struct acer_wmi *acer)
 
 	for (guid = 0; guid < ACER_WMI_GUID_COUNT; guid++)
 		if (acer->wdevs[guid])
-			present |= LS_EP(guid);
+			present |= BIT(guid);
 
 	return present;
 }
@@ -543,325 +180,6 @@ static unsigned long ls_endpoints_present(struct acer_wmi *acer)
  * Record the result of a feature verification. A feature needs a definite
  * positive result to become available. Any failure leaves it disabled.
  */
-static void ls_verify_record(struct acer_wmi *acer,
-			     const struct linuwu_sense_feature_desc *feature,
-			     int err)
-{
-	linuwu_sense_feature_record_probe(acer, feature->bit, err);
-
-	if (!err) {
-		linuwu_sense_dbg(acer->parent,
-				 "feature %s: verification succeeded\n",
-				 feature->name);
-		return;
-	}
-
-	if (err == -EOPNOTSUPP) {
-		linuwu_sense_dbg(acer->parent,
-				 "feature %s: not supported by the firmware\n",
-				 feature->name);
-	} else if (err == -ENODEV) {
-		dev_warn(
-			acer->parent,
-			"feature %s: required endpoint disappeared during verification\n",
-			feature->name);
-	} else {
-		dev_warn(
-			acer->parent,
-			"feature %s: verification inconclusive (%d), not available\n",
-			feature->name, err);
-	}
-}
-
-/*
- * The firmware answered and reports support, but the matched model is known
- * to have a broken implementation. Keep the evidence for debugging, but do
- * not make the feature available.
- */
-static void ls_deny_record(struct acer_wmi *acer,
-			   const struct linuwu_sense_feature_desc *feature)
-{
-	linuwu_sense_feature_record_denied(acer, feature->bit);
-
-	dev_warn(
-		acer->parent,
-		"feature %s: firmware reports support, denied by the model quirk\n",
-		feature->name);
-}
-
-/*
- * A feature whose declared endpoints are missing cannot be probed. This is
- * different from a probe failure: the hardware may exist, but this boot has
- * no way to talk to it. Record it as deferred and disable only this feature.
- */
-static void ls_probe_defer(struct acer_wmi *acer,
-			   const struct linuwu_sense_feature_desc *feature,
-			   unsigned long missing)
-{
-	linuwu_sense_feature_record_deferred(acer, feature->bit);
-
-	dev_warn(
-		acer->parent,
-		"feature %s: required endpoint mask 0x%lx is missing, deferred\n",
-		feature->name, missing);
-}
-
-static void ls_defer_missing_features(struct acer_wmi *acer)
-{
-	unsigned long required =
-		ls_required_endpoints(~linuwu_sense_feature_disabled_mask(acer));
-	unsigned long present =
-		linuwu_sense_feature_endpoints_present(acer);
-	unsigned long missing = required & ~present;
-	unsigned int i;
-
-	linuwu_sense_feature_set_endpoints_required(acer, required);
-	if (!missing)
-		return;
-
-	dev_info(acer->parent,
-		 "endpoints: required 0x%lx, present 0x%lx, missing 0x%lx\n",
-		 required, present, missing);
-
-	for (i = 0; i < ARRAY_SIZE(linuwu_sense_features); i++) {
-		const struct linuwu_sense_feature_desc *feature =
-			&linuwu_sense_features[i];
-		unsigned long feature_missing;
-
-		if (linuwu_sense_feature_is_disabled(acer, feature->bit))
-			continue;
-
-		feature_missing = feature->requires & missing;
-		if (feature_missing)
-			ls_probe_defer(acer, feature, feature_missing);
-	}
-}
-
-static int ls_probe_fan_tach(struct acer_wmi *acer,
-			     struct linuwu_sense_evidence *ev)
-{
-	u64 sensors;
-	int err;
-
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_supported_sensors(acer, &sensors);
-	mutex_unlock(&acer->lock);
-	if (err)
-		return err;
-
-	ev->sensors = sensors;
-	if (!linuwu_sense_gaming_sensor_is_supported(
-		    sensors, LINUWU_SENSE_GAMING_SENSOR_CPU_FAN_SPEED) &&
-	    !linuwu_sense_gaming_sensor_is_supported(
-		    sensors, LINUWU_SENSE_GAMING_SENSOR_GPU_FAN_SPEED))
-		return -EOPNOTSUPP;
-
-	return 0;
-}
-
-static int ls_probe_fan_control(struct acer_wmi *acer,
-				struct linuwu_sense_evidence *ev)
-{
-	struct linuwu_sense_fan_probe probe;
-	int err;
-
-	err = linuwu_sense_fan_probe(acer, &probe);
-	if (err)
-		return err;
-
-	ev->fan_read = probe.readable;
-	ev->fan_pwm_read = probe.pwm_readable;
-	return 0;
-}
-
-static int ls_probe_thermal_profile(struct acer_wmi *acer,
-				    struct linuwu_sense_evidence *ev)
-{
-	unsigned long profiles = 0;
-	int err;
-
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_supported_thermal_profiles(acer,
-								 &profiles);
-	mutex_unlock(&acer->lock);
-	if (err)
-		return err;
-
-	ev->profiles = profiles;
-
-	if (!profiles)
-		return -EOPNOTSUPP;
-
-	return 0;
-}
-
-static int ls_probe_keyboard_4zone(struct acer_wmi *acer,
-				   struct linuwu_sense_evidence *ev)
-{
-	return linuwu_sense_keyboard_probe(acer, ev);
-}
-
-static int ls_probe_battery_health(struct acer_wmi *acer,
-				   struct linuwu_sense_evidence *ev)
-{
-	struct wmi_device *wdev;
-	int enabled;
-	int err;
-
-	mutex_lock(&acer->lock);
-	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_BATTERY);
-	if (wdev)
-		err = linuwu_sense_battery_get_mode(
-			wdev, LINUWU_SENSE_BATTERY_MODE_HEALTH, &enabled);
-	else
-		err = -ENODEV;
-	mutex_unlock(&acer->lock);
-
-	if (!err && enabled != 0 && enabled != 1)
-		err = -EOPNOTSUPP;
-	if (!err)
-		ev->battery_read |= LS_BATTERY_READ_HEALTH;
-
-	return err;
-}
-
-static int ls_probe_battery_calibration(struct acer_wmi *acer,
-					struct linuwu_sense_evidence *ev)
-{
-	struct wmi_device *wdev;
-	int enabled;
-	int err;
-
-	mutex_lock(&acer->lock);
-	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_BATTERY);
-	if (wdev)
-		err = linuwu_sense_battery_get_mode(
-			wdev, LINUWU_SENSE_BATTERY_MODE_CALIBRATION, &enabled);
-	else
-		err = -ENODEV;
-	mutex_unlock(&acer->lock);
-
-	/* Calibration status may also represent an in-progress state. */
-	if (!err)
-		ev->battery_read |= LS_BATTERY_READ_CALIBRATION;
-
-	return err;
-}
-
-static int ls_probe_usb_charging(struct acer_wmi *acer,
-				 struct linuwu_sense_evidence *ev)
-{
-	struct wmi_device *wdev;
-	int percent;
-	int err;
-
-	mutex_lock(&acer->lock);
-	wdev = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE);
-	if (wdev)
-		err = linuwu_sense_battery_get_usb_charging(wdev, &percent);
-	else
-		err = -ENODEV;
-	mutex_unlock(&acer->lock);
-
-	if (!err && percent != 0 && percent != 10 && percent != 20 &&
-	    percent != 30)
-		err = -EOPNOTSUPP;
-
-	return err;
-}
-
-static int ls_probe_backlight_timeout(struct acer_wmi *acer,
-				      struct linuwu_sense_evidence *ev)
-{
-	int state;
-	int err;
-
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_backlight_timeout(acer, &state);
-	mutex_unlock(&acer->lock);
-
-	if (!err && state != 0 && state != 1)
-		err = -EOPNOTSUPP;
-
-	return err;
-}
-
-static int ls_probe_boot_animation(struct acer_wmi *acer,
-				   struct linuwu_sense_evidence *ev)
-{
-	int state;
-	int err;
-
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_boot_animation_sound(acer, &state);
-	mutex_unlock(&acer->lock);
-
-	if (!err && state != 0 && state != 1)
-		err = -EOPNOTSUPP;
-
-	return err;
-}
-
-static int ls_probe_lcd_override(struct acer_wmi *acer,
-				 struct linuwu_sense_evidence *ev)
-{
-	int state;
-	int err;
-
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_lcd_override(acer, &state);
-	mutex_unlock(&acer->lock);
-
-	if (!err && state != 0 && state != 1)
-		err = -EOPNOTSUPP;
-
-	return err;
-}
-
-/*
- * Verify every feature that is not explicitly disabled. The endpoint checks
- * and the quirk veto run first; only then is the firmware queried. A feature
- * whose verification does not produce a definite positive result stays
- * unavailable, even when it used to be on by default.
- */
-static void acer_wmi_verify_features(struct acer_wmi *acer)
-{
-	struct linuwu_sense_evidence ev;
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(linuwu_sense_features); i++) {
-		const struct linuwu_sense_feature_desc *feature =
-			&linuwu_sense_features[i];
-		int err;
-
-		if (linuwu_sense_feature_is_disabled(acer, feature->bit))
-			continue;
-
-		/* Already recorded as deferred by the endpoint check. */
-		if (feature->requires &
-		    ~linuwu_sense_feature_endpoints_present(acer))
-			continue;
-
-		memset(&ev, 0, sizeof(ev));
-		err = feature->verify(acer, &ev);
-		if (!err)
-			linuwu_sense_feature_set_evidence(acer, feature->bit, &ev);
-
-		if (!err &&
-		    (linuwu_sense_feature_denied_mask(acer) & feature->bit))
-			ls_deny_record(acer, feature);
-		else
-			ls_verify_record(acer, feature, err);
-	}
-
-	linuwu_sense_feature_update_effective(acer);
-	linuwu_sense_fan_configure(
-		acer,
-		linuwu_sense_feature_is_effective(acer, LS_FEAT_FAN_CONTROL) ?
-			linuwu_sense_feature_fan_read_mask(acer) :
-			0);
-}
-
 static void acer_wmi_notify(struct wmi_device *wdev,
 			    const struct wmi_buffer *data)
 {
@@ -899,11 +217,12 @@ static void acer_wmi_notify(struct wmi_device *wdev,
 						 event.device_state);
 		break;
 	case LINUWU_SENSE_EVENT_PROFILE_CYCLE:
-		if (linuwu_sense_feature_is_effective(acer, LS_FEAT_THERMAL_PROFILE))
+		if (linuwu_sense_feature_is_effective(
+			    acer, LS_FEAT_THERMAL_PROFILE))
 			linuwu_sense_profile_cycle(acer);
 		break;
 	case LINUWU_SENSE_EVENT_POWER_SOURCE:
-		if (linuwu_sense_feature_has_interface(
+		if (linuwu_sense_quirks_has_interface(
 			    acer, LS_INTERFACE_PREDATOR_SENSE) &&
 		    linuwu_sense_feature_is_effective(acer,
 						      LS_FEAT_THERMAL_PROFILE))
@@ -913,17 +232,14 @@ static void acer_wmi_notify(struct wmi_device *wdev,
 	case LINUWU_SENSE_EVENT_BATTERY_BOOST:
 		break;
 	case LINUWU_SENSE_EVENT_CALIBRATION:
-		if (linuwu_sense_feature_is_effective(acer, LS_FEAT_BATTERY_CALIBRATION)) {
-			mutex_lock(&acer->lock);
+		if (linuwu_sense_feature_is_effective(
+			    acer, LS_FEAT_BATTERY_CALIBRATION)) {
 			err = linuwu_sense_battery_set_mode(
-				linuwu_sense_endpoint_get(
-					acer, ACER_WMI_GUID_WMID_BATTERY),
-				LINUWU_SENSE_BATTERY_MODE_CALIBRATION,
+				acer, LINUWU_SENSE_BATTERY_MODE_CALIBRATION,
 				event.enabled);
 			if (!err)
-				linuwu_sense_feature_note_write_locked(
+				linuwu_sense_feature_note_write(
 					acer, LS_FEAT_BATTERY_CALIBRATION);
-			mutex_unlock(&acer->lock);
 			if (err)
 				dev_err(&wdev->dev,
 					"error changing calibration state: %d\n",
@@ -1042,7 +358,7 @@ static int acer_platform_probe(struct platform_device *pdev)
 	 */
 	if (linuwu_sense_feature_is_effective(acer, LS_FEAT_FAN_TACH) ||
 	    linuwu_sense_fan_control_supported(acer)) {
-		err = acer_wmi_hwmon_init(acer, acer->dev);
+		err = linuwu_sense_hwmon_init(acer, acer->dev);
 		if (err) {
 			dev_warn(&pdev->dev, "hwmon frontend disabled: %d\n",
 				 err);
@@ -1145,7 +461,8 @@ struct acer_wmi_endpoint {
 	const char *guid_string;
 };
 
-static const struct acer_wmi_endpoint acer_wmi_endpoints[ACER_WMI_GUID_COUNT] = {
+static const struct acer_wmi_endpoint
+acer_wmi_endpoints[ACER_WMI_GUID_COUNT] = {
 	[ACER_WMI_GUID_WMID_APGE] = {
 		.guid = ACER_WMI_GUID_WMID_APGE,
 		.name = "APGE",
@@ -1262,15 +579,15 @@ acer_wmi_instance_create(struct device *parent,
 
 	acer->parent = parent;
 	acer->quirks = acer_wmi_quirks;
-	acer->config = &linuwu_sense_config;
 	acer->endpoints_expected = topo->endpoints;
 	acer->probes_expected = topo->devices;
 	mutex_init(&acer->lock);
 	mutex_init(&acer->event_lock);
 	INIT_LIST_HEAD(&acer->node);
 
-	if (linuwu_sense_features_init(acer, linuwu_sense_config.disabled,
-				       acer->quirks->deny))
+	if (linuwu_sense_features_init(
+		    acer, linuwu_sense_config_disabled_features(),
+		    linuwu_sense_quirks_denied_features(acer)))
 		goto err_destroy_locks;
 	if (linuwu_sense_fan_init(acer))
 		goto err_features;
@@ -1577,7 +894,7 @@ static int acer_wmi_instance_setup(struct acer_wmi *acer)
 
 	lockdep_assert_held(&acer_wmi_instances_lock);
 
-	if (!acer->quirks)
+	if (!linuwu_sense_quirks_is_supported(acer))
 		return -ENODEV;
 
 	mutex_lock(&acer->lock);
@@ -1593,27 +910,24 @@ static int acer_wmi_instance_setup(struct acer_wmi *acer)
 	 * a failure is reported but must not turn the whole aggregate into a
 	 * terminal failure.
 	 */
-	mutex_lock(&acer->lock);
-	if (linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE)) {
-		if (linuwu_sense_gaming_enable_rf_button(acer))
+	if (linuwu_sense_apge_is_available(acer)) {
+		if (linuwu_sense_apge_enable_rf_button(acer))
 			dev_warn(acer->parent, "cannot enable RF button\n");
 
-		if (ec_raw_mode) {
-			if (linuwu_sense_gaming_enable_ec_raw(acer))
+		if (linuwu_sense_config_ec_raw_mode()) {
+			if (linuwu_sense_apge_enable_ec_raw(acer))
 				dev_warn(acer->parent,
 					 "cannot enable EC raw mode\n");
-		} else if (linuwu_sense_gaming_enable_launch_manager(acer)) {
+		} else if (linuwu_sense_apge_enable_launch_manager(acer)) {
 			dev_warn(acer->parent,
 				 "cannot enable launch manager mode\n");
 		}
-	} else if (ec_raw_mode) {
+	} else if (linuwu_sense_config_ec_raw_mode()) {
 		linuwu_sense_dbg(acer->parent,
 				 "no WMID EC raw mode enable method\n");
 	}
-	mutex_unlock(&acer->lock);
 
-	ls_defer_missing_features(acer);
-	acer_wmi_verify_features(acer);
+	linuwu_sense_features_probe(acer);
 
 	linuwu_sense_dbg(
 		acer->parent,
@@ -1630,7 +944,7 @@ static int acer_wmi_instance_setup(struct acer_wmi *acer)
 	 */
 	if (!linuwu_sense_feature_effective_mask(acer) &&
 	    !(linuwu_sense_feature_endpoints_present(acer) &
-	      LS_EP(ACER_WMI_GUID_EVENT))) {
+	      BIT(ACER_WMI_GUID_EVENT))) {
 		linuwu_sense_dbg(
 			acer->parent,
 			"no usable Acer interface, not publishing a platform device\n");
@@ -1718,7 +1032,7 @@ static void acer_wmi_teardown(void)
 static const char *ls_probe_state_name(
 	const struct linuwu_sense_feature_snapshot *caps, u32 bit)
 {
-	int index = ls_feature_index(bit);
+	int index = linuwu_sense_feature_index(bit);
 
 	if (caps->disabled & bit)
 		return "disabled";
@@ -1756,7 +1070,7 @@ static const char *ls_write_state_name(
 
 static void ls_evidence_show(struct seq_file *m,
 			     const struct linuwu_sense_feature_snapshot *caps,
-			     const struct linuwu_sense_feature_desc *feature)
+			     const struct linuwu_sense_feature_info *feature)
 {
 	switch (feature->bit) {
 	case LS_FEAT_FAN_TACH:
@@ -1834,10 +1148,10 @@ static void ls_caps_show_one(struct seq_file *m, struct acer_wmi *acer)
 	seq_printf(m, "%-20s %-9s %-12s %-4s %-5s %-5s %-7s %s\n", "feature",
 		   "requires", "state", "read", "write", "err", "publish",
 		   "evidence");
-	for (i = 0; i < ARRAY_SIZE(linuwu_sense_features); i++) {
-		const struct linuwu_sense_feature_desc *feature =
-			&linuwu_sense_features[i];
-		int index = ls_feature_index(feature->bit);
+	for (i = 0; i < linuwu_sense_feature_count(); i++) {
+		const struct linuwu_sense_feature_info *feature =
+			linuwu_sense_feature_get_info(i);
+		int index = linuwu_sense_feature_index(feature->bit);
 		int err = 0;
 
 		if (index >= 0 && index < LS_FEAT_COUNT)

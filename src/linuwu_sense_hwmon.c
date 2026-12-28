@@ -11,7 +11,6 @@
 #include <linux/hwmon.h>
 #include <linux/kernel.h>
 #include <linux/math.h>
-#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/units.h>
 
@@ -26,7 +25,8 @@ struct acer_wmi_hwmon_data {
 	u64 supported_sensors;
 };
 
-static const enum linuwu_sense_gaming_sensor acer_wmi_temp_channel_to_sensor[] = {
+static const enum linuwu_sense_gaming_sensor
+acer_wmi_temp_channel_to_sensor[] = {
 	[0] = LINUWU_SENSE_GAMING_SENSOR_CPU_TEMPERATURE,
 	[1] = LINUWU_SENSE_GAMING_SENSOR_GPU_TEMPERATURE,
 	[2] = LINUWU_SENSE_GAMING_SENSOR_EXTERNAL_TEMPERATURE_2,
@@ -137,9 +137,7 @@ static int acer_wmi_hwmon_read(struct device *dev,
 		return -EOPNOTSUPP;
 	}
 
-	mutex_lock(&acer->lock);
 	err = linuwu_sense_gaming_read_sensor(acer, sensor, &value);
-	mutex_unlock(&acer->lock);
 	if (err < 0)
 		return err;
 
@@ -216,7 +214,7 @@ static const struct hwmon_chip_info acer_wmi_hwmon_chip_info = {
 	.info = acer_wmi_hwmon_info,
 };
 
-int acer_wmi_hwmon_init(struct acer_wmi *acer, struct device *dev)
+int linuwu_sense_hwmon_init(struct acer_wmi *acer, struct device *dev)
 {
 	struct acer_wmi_hwmon_data *hwmon_data;
 	struct device *hwmon;

@@ -16,6 +16,7 @@
 #include <linux/types.h>
 
 #include "linuwu_sense.h"
+#include "linuwu_sense_quirks.h"
 #include "linuwu_sense_gaming.h"
 #include "linuwu_sense_feature.h"
 #include "linuwu_sense_profile.h"
@@ -34,7 +35,7 @@ static int acer_power_source_refresh_locked(struct acer_wmi *acer)
 	bool on_ac;
 	int err;
 
-	err = linuwu_sense_gaming_get_power_source(acer, &on_ac);
+	err = linuwu_sense_gaming_get_power_source_locked(acer, &on_ac);
 	if (err)
 		return err;
 
@@ -167,7 +168,7 @@ acer_apply_thermal_profile_locked(struct acer_wmi *acer,
 	struct linuwu_sense_profile *state = acer->profile;
 	int err;
 
-	err = linuwu_sense_gaming_set_thermal_profile(
+	err = linuwu_sense_gaming_set_thermal_profile_locked(
 		acer, acer_platform_profile_to_thermal_profile(profile));
 	if (err)
 		return err;
@@ -189,7 +190,7 @@ acer_predator_v4_platform_profile_get(struct device *dev,
 	int err;
 
 	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_thermal_profile(acer,
+	err = linuwu_sense_gaming_get_thermal_profile_locked(acer,
 						       &firmware_profile);
 	if (!err) {
 		tp = acer_thermal_profile_to_platform_profile(firmware_profile);
@@ -217,7 +218,7 @@ acer_predator_v4_platform_profile_set(struct device *dev,
 
 	mutex_lock(&acer->lock);
 
-	if (!linuwu_sense_feature_has_interface(acer,
+	if (!linuwu_sense_quirks_has_interface(acer,
 						 LS_INTERFACE_PREDATOR_SENSE)) {
 		err = acer_apply_thermal_profile_locked(acer, profile);
 		goto out;
@@ -250,7 +251,7 @@ static int acer_predator_v4_platform_profile_probe(void *drvdata,
 	int err;
 
 	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_supported_thermal_profiles(acer,
+	err = linuwu_sense_gaming_get_supported_thermal_profiles_locked(acer,
 						       &supported);
 	mutex_unlock(&acer->lock);
 	if (err)
@@ -288,7 +289,8 @@ static int acer_thermal_profile_init(struct acer_wmi *acer)
 	return err;
 }
 
-static const struct platform_profile_ops acer_predator_v4_platform_profile_ops = {
+static const struct platform_profile_ops
+acer_predator_v4_platform_profile_ops = {
 	.probe = acer_predator_v4_platform_profile_probe,
 	.profile_get = acer_predator_v4_platform_profile_get,
 	.profile_set = acer_predator_v4_platform_profile_set,
@@ -337,7 +339,7 @@ int linuwu_sense_profile_init(struct acer_wmi *acer)
 
 	acer->profile = state;
 
-	if (linuwu_sense_feature_has_interface(acer,
+	if (linuwu_sense_quirks_has_interface(acer,
 						 LS_INTERFACE_PREDATOR_SENSE)) {
 		err = acer_thermal_profile_init(acer);
 		if (err)
@@ -352,7 +354,9 @@ int linuwu_sense_profile_init(struct acer_wmi *acer)
 			 "platform_profile frontend unavailable; thermal hotkey cycling remains enabled: %d\n",
 			 err);
 
-	/* Keep the internal state even when the standard class is unavailable. */
+	/*
+	 * Keep the internal state even when the standard class is unavailable.
+	 */
 	return 0;
 }
 
@@ -363,7 +367,7 @@ int linuwu_sense_profile_cycle(struct acer_wmi *acer)
 	enum platform_profile_option next;
 	int err;
 
-	if (!state || !linuwu_sense_feature_has_interface(acer,
+	if (!state || !linuwu_sense_quirks_has_interface(acer,
 						 LS_INTERFACE_PREDATOR_SENSE))
 		return 0;
 

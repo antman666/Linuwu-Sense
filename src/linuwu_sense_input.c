@@ -83,10 +83,8 @@ int linuwu_sense_input_init(struct acer_wmi *acer)
 	bool have_event;
 	int err;
 
-	mutex_lock(&acer->lock);
-	have_event = linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_EVENT) !=
-		     NULL;
-	mutex_unlock(&acer->lock);
+	have_event = linuwu_sense_endpoint_is_available(
+		acer, ACER_WMI_GUID_EVENT);
 
 	if (!have_event)
 		return 0;

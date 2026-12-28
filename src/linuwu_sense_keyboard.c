@@ -18,6 +18,7 @@
 #include <linux/kernel.h>
 #include <linux/led-class-multicolor.h>
 #include <linux/math.h>
+#include <linux/mutex.h>
 #include <linux/minmax.h>
 #include <linux/string.h>
 #include <linux/sysfs.h>
@@ -26,6 +27,7 @@
 #include <linux/wmi.h>
 
 #include "linuwu_sense.h"
+#include "linuwu_sense_config.h"
 #include "linuwu_sense_keyboard.h"
 #include "linuwu_sense_feature.h"
 
@@ -86,10 +88,15 @@ struct linuwu_sense_keyboard_led {
 
 struct linuwu_sense_keyboard {
 	struct acer_wmi *acer;
-	/* Last known global effect state returned by or written to the firmware. */
+	/*
+	 * Last known global effect state returned by or written to the
+	 * firmware.
+	 */
 	struct linuwu_sense_keyboard_backlight backlight;
 	bool backlight_valid;
-	/* Last known full-intensity RGB value for each physical keyboard zone. */
+	/*
+	 * Last known full-intensity RGB value for each physical keyboard zone.
+	 */
 	u64 zone_colors[LINUWU_SENSE_KEYBOARD_ZONE_COUNT];
 	struct linuwu_sense_keyboard_led leds[LINUWU_SENSE_KEYBOARD_ZONE_COUNT];
 };
@@ -99,15 +106,19 @@ struct linuwu_sense_keyboard {
  * backlight naming from Documentation/leds/leds-class.rst. The zone names are
  * positional, in the order of the firmware zone selectors.
  */
-static const char *const acer_kb_zone_names[LINUWU_SENSE_KEYBOARD_ZONE_COUNT] = {
-	"zone1", "zone2", "zone3", "zone4"
+static const char *const
+acer_kb_zone_names[LINUWU_SENSE_KEYBOARD_ZONE_COUNT] = {
+	"zone1",
+	"zone2",
+	"zone3",
+	"zone4",
 };
 
 static int linuwu_sense_keyboard_get_backlight(
 	struct acer_wmi *acer, struct linuwu_sense_keyboard_backlight *state)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	struct get_four_zoned_kb_output out;
 	struct wmi_buffer input = {};
 	struct wmi_buffer output = {};
@@ -153,7 +164,7 @@ static int linuwu_sense_keyboard_set_backlight(
 	const struct linuwu_sense_keyboard_backlight *state)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u8 gmInput[16] = {};
 	struct wmi_buffer input = {
 		.length = sizeof(gmInput),
@@ -199,7 +210,8 @@ static int linuwu_sense_keyboard_set_backlight(
 out:
 	kfree(output.data);
 	if (!err)
-		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_KEYBOARD_4ZONE);
+		linuwu_sense_feature_note_write_locked(
+			acer, LS_FEAT_KEYBOARD_4ZONE);
 
 	return err;
 }
@@ -208,7 +220,7 @@ static int linuwu_sense_keyboard_get_zone_color(
 	struct acer_wmi *acer, enum linuwu_sense_keyboard_zone zone, u64 *color)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u64 value = acer_wmid_kb_zone_ids[zone];
 	u64 result = 0;
 	struct wmi_buffer input = {
@@ -248,7 +260,7 @@ static int linuwu_sense_keyboard_set_zone_color(
 	struct acer_wmi *acer, enum linuwu_sense_keyboard_zone zone, u64 color)
 {
 	struct wmi_device *wdev =
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_GAMING);
+		linuwu_sense_endpoint_get_locked(acer, ACER_WMI_GUID_WMID_GAMING);
 	u64 value = (cpu_to_be64(color) >> 32) | acer_wmid_kb_zone_ids[zone];
 	struct wmi_buffer input = {
 		.length = sizeof(value),
@@ -270,7 +282,8 @@ static int linuwu_sense_keyboard_set_zone_color(
 		linuwu_sense_pr_dbg("Error setting KB color (zone %d): %d\n",
 				    zone + 1, err);
 	else
-		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_KEYBOARD_4ZONE);
+		linuwu_sense_feature_note_write_locked(
+			acer, LS_FEAT_KEYBOARD_4ZONE);
 
 	return err;
 }
@@ -632,7 +645,10 @@ int linuwu_sense_keyboard_probe(struct acer_wmi *acer,
 	}
 	mutex_unlock(&acer->lock);
 
-	/* Partial GET support is useful; one unsupported selector must not veto it. */
+	/*
+	 * Partial GET support is useful; one unsupported selector must not veto
+	 * the feature.
+	 */
 	if (!evidence->keyboard_backlight_read && !evidence->keyboard_zone_read)
 		return first_err ? first_err : -EOPNOTSUPP;
 
@@ -651,10 +667,7 @@ static void linuwu_sense_keyboard_apply_options(struct acer_wmi *acer)
 	int err;
 	int i;
 
-	if (!acer->config)
-		return;
-
-	options = &acer->config->keyboard;
+	options = linuwu_sense_config_keyboard_options();
 	for (i = 0; i < LINUWU_SENSE_KEYBOARD_ZONE_COUNT; i++)
 		any |= options->valid[i];
 	if (!any)
@@ -714,7 +727,9 @@ int linuwu_sense_keyboard_init(struct acer_wmi *acer)
 	if (err)
 		goto err_clear_state;
 
-	/* Publish the vendor effect attribute only after all four LEDs exist. */
+	/*
+	 * Publish the vendor effect attribute only after all four LEDs exist.
+	 */
 	err = devm_device_add_group(acer->dev, &four_zoned_kb_attr_group);
 	if (err)
 		goto err_clear_state;

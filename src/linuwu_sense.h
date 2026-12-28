@@ -27,21 +27,6 @@ struct platform_device;
 struct wmi_device;
 
 /*
- * Keyboard zone colours configured through options= at module load. This is
- * static configuration, not runtime state; the module never writes it back.
- */
-struct linuwu_sense_keyboard_options {
-	bool valid[4];
-	u32 rgb[4];
-};
-
-struct linuwu_sense_config {
-	/* Features explicitly disabled through feature=<name>.enable=0. */
-	u32 disabled;
-	struct linuwu_sense_keyboard_options keyboard;
-};
-
-/*
  * Log a driver detail line. Quiet by default (dev_dbg); test_mode=1 raises
  * it to dev_info so the same line becomes visible in dmesg.
  */
@@ -166,17 +151,15 @@ struct acer_wmi {
 	/* Model-specific hardware quirks selected for this machine. */
 	const struct linuwu_sense_quirks *quirks;
 
-	/* Static load-time feature configuration (feature= and options=). */
-	const struct linuwu_sense_config *config;
-
 	/* Opaque state owned exclusively by the feature and fan managers. */
 	struct linuwu_sense_feature_state *features;
 	struct linuwu_sense_fan_state *fan;
 
 	/*
 	 * Protects endpoint claims in @wdevs[], manager state owned by the
-	 * feature and fan components, and serializes Acer WMI method invocations
-	 * issued by the control surface, WMI event path and subsystem frontends.
+	 * feature and fan components, and serializes Acer WMI method
+	 * invocations issued by the control surface, WMI event path and
+	 * subsystem frontends.
 	 * May be held across ACPI/WMI operations, so it must stay a mutex.
 	 *
 	 * Lock order: acer_wmi_instances_lock -> @event_lock -> @lock.
@@ -200,7 +183,9 @@ struct acer_wmi {
  * The caller must hold acer->lock for the whole resolve and use sequence, so
  * that the returned device cannot be removed while it is in use.
  */
-struct wmi_device *linuwu_sense_endpoint_get(struct acer_wmi *acer,
+struct wmi_device *linuwu_sense_endpoint_get_locked(struct acer_wmi *acer,
 					     enum acer_wmi_guid guid);
+bool linuwu_sense_endpoint_is_available(struct acer_wmi *acer,
+					enum acer_wmi_guid guid);
 
 #endif /* _LINUWU_SENSE_H_ */

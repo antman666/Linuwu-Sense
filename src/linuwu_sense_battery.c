@@ -1,24 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- *  Battery and USB charging WMI commands for the Acer Predator/Nitro driver.
+ *  Battery WMI commands for the Acer Predator/Nitro driver.
  *
- *  This module implements the battery health control commands of the WMID
- *  battery device and the USB charging commands of the WMID APGE device. It
- *  keeps no driver state, the firmware is the only owner of the battery
- *  state.
- *
+ *  This module implements the health and calibration methods of the WMID
+ *  battery device. The firmware remains the owner of the battery state.
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/kernel.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/wmi.h>
 
 #include "linuwu_sense.h"
-#include "linuwu_sense_apge.h"
 #include "linuwu_sense_battery.h"
 
 /*
@@ -55,63 +52,9 @@ struct set_battery_health_control_output {
 	__le16 uReservedOut;
 } __packed;
 
-int linuwu_sense_battery_get_usb_charging(struct wmi_device *wdev, int *percent)
-{
-	u64 result;
-	int err;
-
-	if (!wdev)
-		return -ENODEV;
-
-	err = linuwu_sense_apge_get_function(wdev, 0x4, &result);
-	if (err) {
-		linuwu_sense_pr_dbg("Error getting usb charging status: %d\n",
-				    err);
-		return err;
-	}
-
-	linuwu_sense_pr_dbg("usb charging get status: %llu\n", result);
-	/* -1 means unknown value */
-	*percent = result == 663296  ? 0 :
-		   result == 659200  ? 10 :
-		   result == 1314560 ? 20 :
-		   result == 1969920 ? 30 :
-				       -1;
-	return 0;
-}
-
-int linuwu_sense_battery_set_usb_charging(struct wmi_device *wdev, u8 percent)
-{
-	u64 input_value;
-	u64 result;
-	int err;
-
-	if (!wdev)
-		return -ENODEV;
-
-	linuwu_sense_pr_dbg("usb charging set value: %d\n", percent);
-	/* If the value is unknown then turn it off */
-	input_value = percent == 0  ? 663300 :
-		      percent == 10 ? 659204 :
-		      percent == 20 ? 1314564 :
-		      percent == 30 ? 1969924 :
-				      663300;
-	err = linuwu_sense_apge_set_function_value(wdev, input_value, &result);
-	if (err) {
-		pr_err("Error setting usb charging status: %d\n", err);
-		return err;
-	}
-
-	linuwu_sense_pr_dbg("usb charging set status: %llu\n", result);
-	if (result)
-		return -EIO;
-
-	return 0;
-}
-
-int linuwu_sense_battery_get_mode(struct wmi_device *wdev,
-				  enum linuwu_sense_battery_mode mode,
-				  int *enabled)
+static int ls_battery_get_mode(struct wmi_device *wdev,
+			       enum linuwu_sense_battery_mode mode,
+			       int *enabled)
 {
 	struct get_battery_health_control_status_input params = {
 		.uBatteryNo = 0x1,
@@ -183,9 +126,8 @@ out:
 	return err;
 }
 
-int linuwu_sense_battery_set_mode(struct wmi_device *wdev,
-				  enum linuwu_sense_battery_mode mode,
-				  u8 status)
+static int ls_battery_set_mode(struct wmi_device *wdev,
+			       enum linuwu_sense_battery_mode mode, u8 status)
 {
 	struct set_battery_health_control_input params = {
 		.uBatteryNo = 0x1,
@@ -230,5 +172,43 @@ int linuwu_sense_battery_set_mode(struct wmi_device *wdev,
 
 out:
 	kfree(output.data);
+	return err;
+}
+
+int linuwu_sense_battery_get_mode(struct acer_wmi *acer,
+				  enum linuwu_sense_battery_mode mode,
+				  int *enabled)
+{
+	struct wmi_device *wdev;
+	int err;
+
+	if (!acer || !enabled)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	wdev = linuwu_sense_endpoint_get_locked(acer,
+						ACER_WMI_GUID_WMID_BATTERY);
+	err = ls_battery_get_mode(wdev, mode, enabled);
+	mutex_unlock(&acer->lock);
+
+	return err;
+}
+
+int linuwu_sense_battery_set_mode(struct acer_wmi *acer,
+				  enum linuwu_sense_battery_mode mode,
+				  u8 status)
+{
+	struct wmi_device *wdev;
+	int err;
+
+	if (!acer)
+		return -EINVAL;
+
+	mutex_lock(&acer->lock);
+	wdev = linuwu_sense_endpoint_get_locked(acer,
+						ACER_WMI_GUID_WMID_BATTERY);
+	err = ls_battery_set_mode(wdev, mode, status);
+	mutex_unlock(&acer->lock);
+
 	return err;
 }

@@ -9,16 +9,16 @@
 #include <linux/device.h>
 #include <linux/kernel.h>
 #include <linux/kstrtox.h>
-#include <linux/mutex.h>
 #include <linux/sysfs.h>
 #include <linux/types.h>
-#include <linux/wmi.h>
 
 #include "linuwu_sense.h"
+#include "linuwu_sense_apge.h"
 #include "linuwu_sense_battery.h"
 #include "linuwu_sense_fan.h"
 #include "linuwu_sense_feature.h"
 #include "linuwu_sense_gaming.h"
+#include "linuwu_sense_quirks.h"
 #include "linuwu_sense_sysfs.h"
 
 /*
@@ -32,11 +32,7 @@ static ssize_t predator_usb_charging_show(struct device *dev,
 	int percent;
 	int err;
 
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_battery_get_usb_charging(
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE),
-		&percent);
-	mutex_unlock(&acer->lock);
+	err = linuwu_sense_apge_get_usb_charging(acer, &percent);
 	if (err)
 		return err;
 
@@ -56,12 +52,9 @@ static ssize_t predator_usb_charging_store(struct device *dev,
 	if (val != 0 && val != 10 && val != 20 && val != 30)
 		return -EINVAL;
 
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_battery_set_usb_charging(
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_APGE), val);
+	err = linuwu_sense_apge_set_usb_charging(acer, val);
 	if (!err)
-		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_USB_CHARGING);
-	mutex_unlock(&acer->lock);
+		linuwu_sense_feature_note_write(acer, LS_FEAT_USB_CHARGING);
 	if (err)
 		return err;
 
@@ -79,11 +72,8 @@ static ssize_t predator_battery_calibration_show(struct device *dev,
 	int enabled;
 	int err;
 
-	mutex_lock(&acer->lock);
 	err = linuwu_sense_battery_get_mode(
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_BATTERY),
-		LINUWU_SENSE_BATTERY_MODE_CALIBRATION, &enabled);
-	mutex_unlock(&acer->lock);
+		acer, LINUWU_SENSE_BATTERY_MODE_CALIBRATION, &enabled);
 	if (err)
 		return err;
 
@@ -104,14 +94,11 @@ static ssize_t predator_battery_calibration_store(struct device *dev,
 	if (val != 0 && val != 1)
 		return -EINVAL;
 
-	mutex_lock(&acer->lock);
 	err = linuwu_sense_battery_set_mode(
-		linuwu_sense_endpoint_get(acer, ACER_WMI_GUID_WMID_BATTERY),
-		LINUWU_SENSE_BATTERY_MODE_CALIBRATION, val);
+		acer, LINUWU_SENSE_BATTERY_MODE_CALIBRATION, val);
 	if (!err)
-		linuwu_sense_feature_note_write_locked(acer,
-					       LS_FEAT_BATTERY_CALIBRATION);
-	mutex_unlock(&acer->lock);
+		linuwu_sense_feature_note_write(
+			acer, LS_FEAT_BATTERY_CALIBRATION);
 	if (err)
 		return err;
 
@@ -165,9 +152,7 @@ static ssize_t predator_lcd_override_show(struct device *dev,
 	int state;
 	int err;
 
-	mutex_lock(&acer->lock);
 	err = linuwu_sense_gaming_get_lcd_override(acer, &state);
-	mutex_unlock(&acer->lock);
 	if (err)
 		return err;
 
@@ -187,11 +172,9 @@ static ssize_t predator_lcd_override_store(struct device *dev,
 	if (val != 0 && val != 1)
 		return -EINVAL;
 
-	mutex_lock(&acer->lock);
 	err = linuwu_sense_gaming_set_lcd_override(acer, val == 1);
 	if (!err)
-		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_LCD_OVERRIDE);
-	mutex_unlock(&acer->lock);
+		linuwu_sense_feature_note_write(acer, LS_FEAT_LCD_OVERRIDE);
 	if (err)
 		return err;
 
@@ -210,9 +193,7 @@ static ssize_t predator_backlight_timeout_show(struct device *dev,
 	int state;
 	int err;
 
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_get_backlight_timeout(acer, &state);
-	mutex_unlock(&acer->lock);
+	err = linuwu_sense_apge_get_backlight_timeout(acer, &state);
 	if (err)
 		return err;
 
@@ -232,11 +213,10 @@ static ssize_t predator_backlight_timeout_store(struct device *dev,
 	if (val != 0 && val != 1)
 		return -EINVAL;
 
-	mutex_lock(&acer->lock);
-	err = linuwu_sense_gaming_set_backlight_timeout(acer, val == 1);
+	err = linuwu_sense_apge_set_backlight_timeout(acer, val == 1);
 	if (!err)
-		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_BACKLIGHT_TIMEOUT);
-	mutex_unlock(&acer->lock);
+		linuwu_sense_feature_note_write(
+			acer, LS_FEAT_BACKLIGHT_TIMEOUT);
 	if (err)
 		return err;
 
@@ -254,9 +234,7 @@ static ssize_t predator_boot_animation_sound_show(struct device *dev,
 	int state;
 	int err;
 
-	mutex_lock(&acer->lock);
 	err = linuwu_sense_gaming_get_boot_animation_sound(acer, &state);
-	mutex_unlock(&acer->lock);
 	if (err)
 		return err;
 
@@ -277,11 +255,9 @@ predator_boot_animation_sound_store(struct device *dev,
 	if (val != 0 && val != 1)
 		return -EINVAL;
 
-	mutex_lock(&acer->lock);
 	err = linuwu_sense_gaming_set_boot_animation_sound(acer, val == 1);
 	if (!err)
-		linuwu_sense_feature_note_write_locked(acer, LS_FEAT_BOOT_ANIMATION);
-	mutex_unlock(&acer->lock);
+		linuwu_sense_feature_note_write(acer, LS_FEAT_BOOT_ANIMATION);
 	if (err)
 		return err;
 
@@ -323,7 +299,9 @@ static umode_t ls_sense_attr_is_visible(struct acer_wmi *acer,
 		return 0;
 
 	if (attr == &turbo_mode.attr)
-		return linuwu_sense_fan_control_supported(acer) ? attr->mode : 0;
+		return linuwu_sense_fan_control_supported(acer) ?
+			       attr->mode :
+			       0;
 	if (attr == &lcd_override.attr)
 		return linuwu_sense_feature_is_effective(
 			       acer, LS_FEAT_LCD_OVERRIDE) ?
@@ -401,23 +379,25 @@ void linuwu_sense_sysfs_init(struct acer_wmi *acer)
 {
 	int err;
 
-	if (linuwu_sense_feature_has_interface(
+	if (linuwu_sense_quirks_has_interface(
 		    acer, LS_INTERFACE_PREDATOR_SENSE)) {
-		err = devm_device_add_group(acer->dev, &predator_sense_attr_group);
+		err = devm_device_add_group(acer->dev,
+					    &predator_sense_attr_group);
 		if (err)
 			dev_warn(acer->dev,
 				 "predator_sense attributes disabled: %d\n", err);
 	}
 
-	if (linuwu_sense_feature_has_interface(
+	if (linuwu_sense_quirks_has_interface(
 		    acer, LS_INTERFACE_NITRO_SENSE_V4)) {
-		err = devm_device_add_group(acer->dev, &nitro_sense_v4_attr_group);
+		err = devm_device_add_group(acer->dev,
+					    &nitro_sense_v4_attr_group);
 		if (err)
 			dev_warn(acer->dev,
 				 "nitro_sense attributes disabled: %d\n", err);
 	}
 
-	if (linuwu_sense_feature_has_interface(
+	if (linuwu_sense_quirks_has_interface(
 		    acer, LS_INTERFACE_NITRO_SENSE)) {
 		err = devm_device_add_group(acer->dev, &nitro_sense_attr_group);
 		if (err)
